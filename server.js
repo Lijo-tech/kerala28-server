@@ -131,8 +131,36 @@ async function load(){
 load();setInterval(()=>{if(key)load()},5000);
 </script></body></html>`;
 
+// ---------- privacy policy: /privacy (the link for the Google Play listing) ----------
+// Set PRIVACY_CONTACT on Render to the email address players can write to.
+const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+const PRIVACY_HTML = () => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kerala 28 – Privacy policy</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:0 auto;padding:24px;color:#222}h1{color:#7a1230}h2{margin-top:28px;font-size:19px}</style></head><body>
+<h1>Kerala 28 – Privacy policy</h1><p>Last updated: 15 December 2026</p>
+<p>Kerala 28 is a card game. This policy explains what information the game uses and why. The game has no accounts or sign-in, and it does not show ads or use analytics or tracking tools.</p>
+<h2>Information kept only on your phone</h2>
+<p>Your player name, your chosen picture (or a photo you pick from your phone), your settings, your game statistics (games played and won) and your last few chat messages are saved on your phone only. A random number identifies your phone, so that you get your seat back if your connection drops during a game. Uninstalling the game, or clearing its data, deletes all of this.</p>
+<h2>Information shared when you play online</h2>
+<p>When you join an online table, the game sends your player name, picture or photo, level and game statistics, your moves, and your chat messages to the other players at that table, through the Kerala 28 game server. The server passes this information on while the game is being played. It does not save it.</p>
+<p>The server is hosted by Render (render.com). Like any internet service, it receives your phone's IP address in order to connect. That address is used only to run the connection and is not stored by the game.</p>
+<h2>Reports</h2>
+<p>If a player reports another player for bad chat messages, the report (the two player names, the table code and the reported player's last few messages) is kept on the server so it can be reviewed. Reports are deleted when the server restarts, usually within a few days.</p>
+<h2>What we do not collect</h2>
+<p>The game does not collect your real name, email address, phone number, contacts, location, or payment information, and it does not sell or share information with advertisers or other companies.</p>
+<h2>Children</h2>
+<p>Kerala 28 is meant for players aged 13 and over. It is not directed at children under 13.</p>
+<h2>Changes</h2>
+<p>If this policy changes, the new version will be posted on this page with a new date.</p>
+<h2>Contact</h2>
+<p>${process.env.PRIVACY_CONTACT ? `For any privacy question or request, email <a href="mailto:${esc(process.env.PRIVACY_CONTACT)}">${esc(process.env.PRIVACY_CONTACT)}</a>.` : 'For any privacy question or request, use the developer email address on the game&#39;s Google Play page.'}</p>
+</body></html>`;
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/privacy' || url.pathname === '/privacy/') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+    return res.end(PRIVACY_HTML());
+  }
   if (url.pathname === '/admin' || url.pathname === '/admin/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
     return res.end(ADMIN_HTML);
