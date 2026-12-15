@@ -155,8 +155,53 @@ const PRIVACY_HTML = () => `<!DOCTYPE html><html lang="en"><head><meta charset="
 <p>${process.env.PRIVACY_CONTACT ? `For any privacy question or request, email <a href="mailto:${esc(process.env.PRIVACY_CONTACT)}">${esc(process.env.PRIVACY_CONTACT)}</a>.` : 'For any privacy question or request, use the developer email address on the game&#39;s Google Play page.'}</p>
 </body></html>`;
 
+// ---------- invite links: /t/CODE opens the game at that table, or the Play Store ----------
+const APP_ID = 'com.kerala28.game';
+// Android trusts links to this server only if the app's signing certificate is listed here.
+// The first is the upload key; add Google Play's app signing key (Play Console > Test and release >
+// App integrity > App signing) in the APP_CERTS setting, comma separated.
+const CERTS = ['8D:F6:99:4A:30:96:7E:85:AC:AF:50:3E:2B:5A:35:47:84:12:4E:91:E1:8D:FE:7D:5F:EA:E5:EB:55:ED:AA:CE']
+  .concat((process.env.APP_CERTS || '').split(',').map(x => x.trim().toUpperCase()).filter(x => /^([0-9A-F]{2}:){31}[0-9A-F]{2}$/.test(x)));
+const ASSETLINKS = JSON.stringify([{ relation: ['delegate_permission/common.handle_all_urls'],
+  target: { namespace: 'android_app', package_name: APP_ID, sha256_cert_fingerprints: [...new Set(CERTS)] } }]);
+const IMG = {};
+for (const f of ['og.jpg', 'icon.png']) { try { IMG[f] = require('fs').readFileSync(require('path').join(__dirname, f)); } catch (_) {} }
+const playUrl = code => `https://play.google.com/store/apps/details?id=${APP_ID}${code ? '&referrer=' + encodeURIComponent('table=' + code) : ''}`;
+const INVITE_HTML = (code, base) => {
+  const link = `${base}/t/${code}`, store = playUrl(code);
+  const intent = `intent://${link.replace(/^https?:\/\//, '')}#Intent;scheme=https;package=${APP_ID};S.browser_fallback_url=${encodeURIComponent(store)};end`;
+  return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Join my Kerala 28 table</title>
+<meta property="og:title" content="Join my Kerala 28 table (${code})"><meta property="og:description" content="Tap to play 28, the classic Kerala card game, with me. Just for fun.">
+<meta property="og:image" content="${base}/og.jpg"><meta property="og:image:width" content="1024"><meta property="og:image:height" content="500"><meta property="og:url" content="${link}"><meta name="twitter:card" content="summary_large_image">
+<link rel="icon" href="/icon.png"><style>
+body{margin:0;min-height:100vh;display:grid;place-items:center;font:17px/1.5 system-ui,sans-serif;color:#fff;background:radial-gradient(ellipse at 50% 30%,#b3133f,#3e0717)}
+main{width:min(420px,92vw);text-align:center;padding:24px}img{width:120px;height:120px;border-radius:26px;box-shadow:0 8px 24px #0008}
+h1{margin:14px 0 4px;font-size:26px}.code{display:inline-block;margin:8px 0 18px;padding:6px 18px;border-radius:12px;background:#2a0612;border:2px dashed #f1c84a;color:#f7dc7a;font-size:32px;font-weight:800;letter-spacing:.12em}
+a.b{display:block;margin:10px 0;padding:14px;border-radius:14px;font-weight:800;text-decoration:none}.p{background:linear-gradient(#fff3b0,#e0a91a);color:#3a2500}.s{border:2px solid #f1c84a;color:#f7dc7a}
+small{display:block;margin-top:16px;opacity:.75}</style></head><body><main>
+<img src="/icon.png" alt="Kerala 28"><h1>Join my Kerala 28 table</h1><div>എന്റെ 28 മേശയിലേക്ക് വരൂ</div><div class="code">${code}</div>
+<a class="b p" href="${intent}">Open Kerala 28 and join</a><a class="b s" href="${store}">Get Kerala 28 on Google Play</a>
+<small>New to the game? Install it, open it, and you will join this table automatically. Or type the code ${code} in the game and tap “Join”.<br>Just for fun · No real money</small>
+</main></body></html>`;
+};
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/.well-known/assetlinks.json') {
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600' });
+    return res.end(ASSETLINKS);
+  }
+  const inv = /^\/t\/([A-Za-z0-9]{4})\/?$/.exec(url.pathname);
+  if (inv) {
+    const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').replace(/[^a-z0-9.:-]/gi, '');
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' });
+    return res.end(INVITE_HTML(inv[1].toUpperCase(), 'https://' + host));
+  }
+  if ((url.pathname === '/og.jpg' || url.pathname === '/icon.png') && IMG[url.pathname.slice(1)]) {
+    res.writeHead(200, { 'content-type': url.pathname.endsWith('.jpg') ? 'image/jpeg' : 'image/png', 'cache-control': 'public, max-age=86400' });
+    return res.end(IMG[url.pathname.slice(1)]);
+  }
   if (url.pathname === '/privacy' || url.pathname === '/privacy/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600' });
     return res.end(PRIVACY_HTML());
