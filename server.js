@@ -206,6 +206,11 @@ wss.on('connection', ws => {
       const by = rooms.get(name)?.get(peer)?.p?.name;
       reports.unshift({ at: Date.now(), table: s(m.r.table, 8), who: s(m.r.who, 14), by: s(by, 14), msgs: Array.isArray(m.r.msgs) ? m.r.msgs.slice(-5).map(x => s(x, 40)) : [] });
       reports.length = Math.min(reports.length, 200);
+    } else if (m.t === 'leave' && name) {
+      // Left on purpose: free the seat now instead of holding it for a reconnect.
+      const me = rooms.get(name)?.get(peer);
+      if (me && me.ws === ws) { clearTimeout(me.timer); me.ws = null; drop(name, peer); }
+      name = null;
     } else if (m.t === 'hb' && name) {
       // "Still here": sent every few seconds while the app is open. A phone with the app in the background stops sending it.
       const me = rooms.get(name)?.get(peer);
