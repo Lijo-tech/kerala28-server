@@ -160,7 +160,7 @@ wss.on('connection', ws => {
       if (!existing && room.size >= MAX_PER_ROOM) return ws.close(1008, 'table full');
       if (existing) { clearTimeout(existing.timer); if (existing.ws && existing.ws !== ws) existing.ws.terminate(); }
       name = m.room; peer = m.peer;
-      room.set(peer, { ws, p: m.p && typeof m.p === 'object' ? m.p : (existing ? existing.p : {}), timer: null });
+      room.set(peer, { ws, p: m.p && typeof m.p === 'object' ? m.p : (existing ? existing.p : {}), timer: null, v2: m.v === 2 });
       if (!rooms.has(name)) S.tables++;
       rooms.set(name, room);
       seen(peer); trackGame(name, room.get(peer).p);
@@ -200,7 +200,15 @@ wss.on('connection', ws => {
       if (!me || !m.p || typeof m.p !== 'object') return;
       me.p = m.p;
       trackGame(name, me.p);
-      broadcast(name);
+      // Newer apps get only the player who changed (much less data per move); older apps still get everyone.
+      const room = rooms.get(name);
+      let full = null;
+      const delta = JSON.stringify({ t: 'peer', peer, p: me.p });
+      for (const [pid, mm] of room) {
+        if (!mm.ws || mm.ws.readyState !== 1) continue;
+        if (mm.v2) { if (pid !== peer) mm.ws.send(delta); }
+        else mm.ws.send(full || (full = snapshot(room)));
+      }
     } else if (m.t === 'sig' && name && typeof m.to === 'string') {
       // Voice-chat setup messages, passed only to another player at the same table.
       const to = rooms.get(name)?.get(m.to);
