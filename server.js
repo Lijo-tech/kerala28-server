@@ -21,6 +21,9 @@ const rooms = new Map(); // name -> Map(peer -> {ws, p, timer})
 let ICE = [{ urls: 'stun:stun.l.google.com:19302' }];
 try { if (process.env.ICE_SERVERS) ICE = JSON.parse(process.env.ICE_SERVERS); } catch { console.warn('ICE_SERVERS is not valid JSON; using the default'); }
 
+// A host counts as present only if its app showed activity recently (not asleep in the background).
+const AWAKE_MS = +process.env.AWAKE_MS || 30 * 1000;
+const awake = mm => Date.now() - (mm.at || 0) < AWAKE_MS;
 function snapshot(room) {
   return JSON.stringify({ t: 'peers', peers: [...room].map(([peer, m]) => ({ peer, p: m.p })) });
 }
@@ -160,7 +163,7 @@ wss.on('connection', ws => {
       if (!existing && room.size >= MAX_PER_ROOM) return ws.close(1008, 'table full');
       if (existing) { clearTimeout(existing.timer); if (existing.ws && existing.ws !== ws) existing.ws.terminate(); }
       name = m.room; peer = m.peer;
-      room.set(peer, { ws, p: m.p && typeof m.p === 'object' ? m.p : (existing ? existing.p : {}), timer: null, v2: m.v === 2 });
+      room.set(peer, { ws, p: m.p && typeof m.p === 'object' ? m.p : (existing ? existing.p : {}), timer: null, v2: m.v === 2, at: Date.now() });
       if (!rooms.has(name)) S.tables++;
       rooms.set(name, room);
       seen(peer); trackGame(name, room.get(peer).p);
@@ -173,7 +176,7 @@ wss.on('connection', ws => {
         if (!rn.startsWith('p28-')) continue;
         for (const mm of room.values()) {
           const p = mm.p, g = p && p.g;
-          if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats)) continue;
+          if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats) || !awake(mm)) continue;
           const people = g.seats.filter(x => x && !x.b).length;
           tables.push({ room: rn, people, open: 4 - people, ph: g.ph === 'lobby' ? 'lobby' : 'play', host: String(p.name || '').slice(0, 14) });
         }
@@ -183,11 +186,12 @@ wss.on('connection', ws => {
     } else if (m.t === 'find' && !name) {
       // "Play online with anyone": suggest an open public table (a free seat, or a seat a computer is playing).
       let best = null, bestScore = -1;
+      const skip = new Set(Array.isArray(m.not) ? m.not.slice(0, 20).map(String) : []);
       for (const [rn, room] of rooms) {
-        if (!rn.startsWith('p28-') || room.size >= MAX_PER_ROOM) continue;
+        if (!rn.startsWith('p28-') || room.size >= MAX_PER_ROOM || skip.has(rn)) continue;
         for (const mm of room.values()) {
           const p = mm.p, g = p && p.g;
-          if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats) || g.ph === 'end') continue;
+          if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats) || g.ph === 'end' || !awake(mm)) continue;
           const open = g.seats.filter(x => !x || x.b).length;
           if (!open) continue;
           const score = (g.ph === 'lobby' ? 10 : 0) + (4 - open);
@@ -195,10 +199,14 @@ wss.on('connection', ws => {
         }
       }
       ws.send(JSON.stringify({ t: 'found', room: best }));
+    } else if (m.t === 'hb' && name) {
+      // "Still here": sent every few seconds while the app is open. A phone with the app in the background stops sending it.
+      const me = rooms.get(name)?.get(peer);
+      if (me) me.at = Date.now();
     } else if (m.t === 'p' && name) {
       const me = rooms.get(name)?.get(peer);
       if (!me || !m.p || typeof m.p !== 'object') return;
-      me.p = m.p;
+      me.p = m.p; me.at = Date.now();
       trackGame(name, me.p);
       // Newer apps get only the player who changed (much less data per move); older apps still get everyone.
       const room = rooms.get(name);
