@@ -62,6 +62,35 @@ wss.on('connection', ws => {
       rooms.set(name, room);
       ws.send(JSON.stringify({ t: 'hello', ice: ICE }));
       broadcast(name);
+    } else if (m.t === 'list' && !name) {
+      // The open public tables, for the "Online tables" screen.
+      const tables = [];
+      for (const [rn, room] of rooms) {
+        if (!rn.startsWith('p28-')) continue;
+        for (const mm of room.values()) {
+          const p = mm.p, g = p && p.g;
+          if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats)) continue;
+          const people = g.seats.filter(x => x && !x.b).length;
+          tables.push({ room: rn, people, open: 4 - people, ph: g.ph === 'lobby' ? 'lobby' : 'play', host: String(p.name || '').slice(0, 14) });
+        }
+        if (tables.length >= 30) break;
+      }
+      ws.send(JSON.stringify({ t: 'tables', tables }));
+    } else if (m.t === 'find' && !name) {
+      // "Play online with anyone": suggest an open public table (a free seat, or a seat a computer is playing).
+      let best = null, bestScore = -1;
+      for (const [rn, room] of rooms) {
+        if (!rn.startsWith('p28-') || room.size >= MAX_PER_ROOM) continue;
+        for (const mm of room.values()) {
+          const p = mm.p, g = p && p.g;
+          if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats) || g.ph === 'end') continue;
+          const open = g.seats.filter(x => !x || x.b).length;
+          if (!open) continue;
+          const score = (g.ph === 'lobby' ? 10 : 0) + (4 - open);
+          if (score > bestScore) { bestScore = score; best = rn; }
+        }
+      }
+      ws.send(JSON.stringify({ t: 'found', room: best }));
     } else if (m.t === 'p' && name) {
       const me = rooms.get(name)?.get(peer);
       if (!me || !m.p || typeof m.p !== 'object') return;
