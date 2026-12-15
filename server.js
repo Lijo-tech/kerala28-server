@@ -4,6 +4,7 @@
 // The table's host phone runs the game and publishes the game state in its presence;
 // other phones publish their moves in theirs.
 const http = require('http');
+const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 
 const PORT = process.env.PORT || 8080;
@@ -33,11 +34,110 @@ function drop(name, peer) {
   const room = rooms.get(name);
   if (!room) return;
   room.delete(peer);
-  if (!room.size) rooms.delete(name);
+  if (!room.size) { rooms.delete(name); lastPh.delete(name); }
   else broadcast(name);
 }
 
+// ---------- admin page: /admin (password = the ADMIN_KEY setting on Render) ----------
+const ADMIN_KEY = process.env.ADMIN_KEY || '';
+const STARTED = Date.now();
+const S = { conns: 0, peak: 0, peakAt: 0, deals: 0, matches: 0, tables: 0, day: '', today: new Set(), all: new Set() };
+const lastPh = new Map(); // room -> last game phase seen from its host
+function seen(peer) {
+  const d = new Date().toISOString().slice(0, 10);
+  if (S.day !== d) { S.day = d; S.today = new Set(); }
+  S.today.add(peer); if (S.all.size < 100000) S.all.add(peer);
+}
+function trackGame(room, p) {
+  const ph = p && p.role === 'host' && p.g && p.g.ph;
+  if (!ph) return;
+  const was = lastPh.get(room);
+  if (ph !== was) {
+    if (ph === 'done' || ph === 'end') S.deals++;
+    if (ph === 'end') S.matches++;
+    lastPh.set(room, ph);
+  }
+}
+function online() { let n = 0; for (const ws of wss.clients) if (ws.readyState === 1) n++; return n; }
+function adminData() {
+  const tables = [];
+  let players = 0;
+  for (const [rn, room] of rooms) {
+    const people = [...room.values()];
+    const host = people.find(m => m.p && m.p.role === 'host');
+    const g = host && host.p.g;
+    const seats = g && Array.isArray(g.seats) ? g.seats.map(x => x ? { n: String(x.n || '').slice(0, 14), cpu: !!x.b } : null) : [];
+    const connected = people.filter(m => m.ws).length;
+    players += connected;
+    tables.push({
+      code: rn.replace(/^[pt]28-/, '').toUpperCase(), pub: rn.startsWith('p28-'),
+      host: host ? String(host.p.name || '').slice(0, 14) : '', connected, away: people.length - connected,
+      ph: g ? g.ph : 'waiting', score: g && Array.isArray(g.sc) ? g.sc.slice(0, 2) : null, seats,
+    });
+  }
+  return {
+    now: Date.now(), up: Date.now() - STARTED, online: online(), players, tables,
+    peak: S.peak, peakAt: S.peakAt, conns: S.conns, today: S.today.size, all: S.all.size,
+    deals: S.deals, matches: S.matches, tablesMade: S.tables,
+  };
+}
+function keyOk(k) {
+  if (!ADMIN_KEY || typeof k !== 'string') return false;
+  const a = crypto.createHash('sha256').update(k).digest(), b = crypto.createHash('sha256').update(ADMIN_KEY).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+const ADMIN_HTML = `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kerala 28 admin</title><style>
+body{margin:0;font:15px system-ui,sans-serif;background:#2a0610;color:#fbf5e4}
+header{padding:14px 18px;background:linear-gradient(#7a1428,#3a0612);border-bottom:3px solid #d4a72c;display:flex;align-items:center;gap:12px}
+h1{margin:0;font-size:22px}h1 b{color:#f1d27a}
+main{padding:16px;max-width:1000px;margin:auto}
+.k{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin-bottom:18px}
+.k div{background:#fbf5e4;color:#2a1f0c;border-radius:14px;padding:12px 14px;border:3px solid #d4a72c}
+.k b{display:block;font-size:30px;line-height:1.1}.k span{font-size:13px;color:#6b5a3a}
+table{width:100%;border-collapse:collapse;background:#fbf5e4;color:#2a1f0c;border-radius:14px;overflow:hidden}
+th,td{padding:8px 10px;text-align:left;border-bottom:1px solid #e0d2ac;vertical-align:top}th{background:#ecdfb8;font-size:13px}
+.pub{background:#2e9e4f;color:#fff;border-radius:8px;padding:1px 7px;font-size:12px}.prv{background:#555;color:#fff;border-radius:8px;padding:1px 7px;font-size:12px}
+.cpu{color:#8a7a5a}.empty{color:#b0a080}
+form{max-width:340px;margin:60px auto;background:#fbf5e4;color:#2a1f0c;padding:20px;border-radius:16px;border:3px solid #d4a72c}
+input,button{font:inherit;padding:10px;border-radius:10px;border:1px solid #b0a080;width:100%;box-sizing:border-box;margin-top:8px}
+button{background:#c62828;color:#fff;border:0;font-weight:700}
+#st{margin-left:auto;font-size:13px;opacity:.85}.err{color:#c62828}
+</style></head><body><header><h1>Kerala 28 <b>admin</b></h1><span id="st"></span></header><main id="m"></main>
+<script>
+const m=document.getElementById('m'),st=document.getElementById('st');let key=sessionStorage.getItem('k28admin')||'';
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const dur=ms=>{const m=Math.floor(ms/60000);return m<60?m+' min':Math.floor(m/60)+' h '+(m%60)+' min'};
+const PH={lobby:'Waiting for players',bid:'Bidding',trump:'Choosing trump',play:'Playing',ask:'Asking trump',trick:'Playing',done:'Deal finished',end:'Match finished',waiting:'Starting'};
+function login(msg){m.innerHTML='<form id="f"><b>Admin password</b><p class="err">'+(msg||'')+'</p><input id="k" type="password" autocomplete="current-password" placeholder="ADMIN_KEY"><button>Open</button></form>';
+ document.getElementById('f').onsubmit=e=>{e.preventDefault();key=document.getElementById('k').value;sessionStorage.setItem('k28admin',key);load()}}
+async function load(){
+ if(!key)return login();
+ let r;try{r=await fetch('admin/data',{headers:{'x-admin-key':key},cache:'no-store'})}catch(e){st.textContent='Offline, retrying…';return}
+ if(r.status===401){key='';sessionStorage.removeItem('k28admin');return login('Wrong password')}
+ if(r.status===503)return m.innerHTML='<p>Admin page is off. Add ADMIN_KEY in Render → Environment.</p>';
+ const d=await r.json();st.textContent='Updated '+new Date(d.now).toLocaleTimeString()+' · server up '+dur(d.up);
+ const K=(v,l)=>'<div><b>'+v+'</b><span>'+l+'</span></div>';
+ const rows=d.tables.map(t=>'<tr><td><b>'+esc(t.code)+'</b><br>'+(t.pub?'<span class="pub">Public</span>':'<span class="prv">Private</span>')+'</td><td>'+esc(t.host||'—')+'</td><td>'+(PH[t.ph]||esc(t.ph))+(t.score?'<br><small>Score '+t.score[0]+' – '+t.score[1]+'</small>':'')+'</td><td>'+[0,1,2,3].map(i=>{const s=t.seats[i];return s?(s.cpu?'<span class="cpu">'+esc(s.n)+' (CPU)</span>':esc(s.n)):'<span class="empty">empty</span>'}).join('<br>')+'</td><td>'+t.connected+(t.away?' <small>(+'+t.away+' reconnecting)</small>':'')+'</td></tr>').join('');
+ m.innerHTML='<div class="k">'+K(d.online,'Online now')+K(d.players,'At tables now')+K(d.tables.length,'Tables open')+K(d.tables.filter(t=>t.pub).length,'Public tables')+K(d.today,'Players today')+K(d.all,'Players since restart')+K(d.peak,'Most online at once')+K(d.deals,'Deals played')+K(d.matches,'Matches finished')+K(d.tablesMade,'Tables created')+'</div>'+
+ (d.tables.length?'<table><tr><th>Table</th><th>Host</th><th>Stage</th><th>Seats</th><th>Phones</th></tr>'+rows+'</table>':'<p>No tables open right now.</p>')+
+ '<p style="font-size:13px;opacity:.75">Counts start again when the server restarts (the free Render plan sleeps after 15 minutes without players).</p>';
+}
+load();setInterval(()=>{if(key)load()},5000);
+</script></body></html>`;
+
 const server = http.createServer((req, res) => {
+  const url = new URL(req.url, 'http://x');
+  if (url.pathname === '/admin' || url.pathname === '/admin/') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
+    return res.end(ADMIN_HTML);
+  }
+  if (url.pathname === '/admin/data') {
+    if (!ADMIN_KEY) { res.writeHead(503, { 'content-type': 'text/plain' }); return res.end('ADMIN_KEY is not set'); }
+    if (!keyOk(req.headers['x-admin-key'])) { res.writeHead(401, { 'content-type': 'text/plain' }); return res.end('no'); }
+    res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    return res.end(JSON.stringify(adminData()));
+  }
   res.writeHead(200, { 'content-type': 'text/plain' });
   res.end(`Kerala 28 server is running. Tables open: ${rooms.size}\n`);
 });
@@ -45,6 +145,8 @@ const wss = new WebSocketServer({ server, maxPayload: MAX_MSG });
 
 wss.on('connection', ws => {
   let name = null, peer = null;
+  S.conns++;
+  const n = online(); if (n > S.peak) { S.peak = n; S.peakAt = Date.now(); }
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', raw => {
@@ -59,7 +161,9 @@ wss.on('connection', ws => {
       if (existing) { clearTimeout(existing.timer); if (existing.ws && existing.ws !== ws) existing.ws.terminate(); }
       name = m.room; peer = m.peer;
       room.set(peer, { ws, p: m.p && typeof m.p === 'object' ? m.p : (existing ? existing.p : {}), timer: null });
+      if (!rooms.has(name)) S.tables++;
       rooms.set(name, room);
+      seen(peer); trackGame(name, room.get(peer).p);
       ws.send(JSON.stringify({ t: 'hello', ice: ICE }));
       broadcast(name);
     } else if (m.t === 'list' && !name) {
@@ -95,6 +199,7 @@ wss.on('connection', ws => {
       const me = rooms.get(name)?.get(peer);
       if (!me || !m.p || typeof m.p !== 'object') return;
       me.p = m.p;
+      trackGame(name, me.p);
       broadcast(name);
     } else if (m.t === 'sig' && name && typeof m.to === 'string') {
       // Voice-chat setup messages, passed only to another player at the same table.
