@@ -45,7 +45,8 @@ function drop(name, peer) {
 const ADMIN_KEY = process.env.ADMIN_KEY || '';
 const STARTED = Date.now();
 const S = { conns: 0, peak: 0, peakAt: 0, deals: 0, matches: 0, tables: 0, day: '', today: new Set(), all: new Set() };
-const lastPh = new Map(); // room -> last game phase seen from its host
+const lastPh = new Map();
+const reports = []; // player reports from the app, newest first (kept until the server restarts) // room -> last game phase seen from its host
 function seen(peer) {
   const d = new Date().toISOString().slice(0, 10);
   if (S.day !== d) { S.day = d; S.today = new Set(); }
@@ -81,7 +82,7 @@ function adminData() {
   return {
     now: Date.now(), up: Date.now() - STARTED, online: online(), players, tables,
     peak: S.peak, peakAt: S.peakAt, conns: S.conns, today: S.today.size, all: S.all.size,
-    deals: S.deals, matches: S.matches, tablesMade: S.tables,
+    deals: S.deals, matches: S.matches, tablesMade: S.tables, reports: reports.slice(0, 50),
   };
 }
 function keyOk(k) {
@@ -124,6 +125,7 @@ async function load(){
  const rows=d.tables.map(t=>'<tr><td><b>'+esc(t.code)+'</b><br>'+(t.pub?'<span class="pub">Public</span>':'<span class="prv">Private</span>')+'</td><td>'+esc(t.host||'—')+'</td><td>'+(PH[t.ph]||esc(t.ph))+(t.score?'<br><small>Score '+t.score[0]+' – '+t.score[1]+'</small>':'')+'</td><td>'+[0,1,2,3].map(i=>{const s=t.seats[i];return s?(s.cpu?'<span class="cpu">'+esc(s.n)+' (CPU)</span>':esc(s.n)):'<span class="empty">empty</span>'}).join('<br>')+'</td><td>'+t.connected+(t.away?' <small>(+'+t.away+' reconnecting)</small>':'')+'</td></tr>').join('');
  m.innerHTML='<div class="k">'+K(d.online,'Online now')+K(d.players,'At tables now')+K(d.tables.length,'Tables open')+K(d.tables.filter(t=>t.pub).length,'Public tables')+K(d.today,'Players today')+K(d.all,'Players since restart')+K(d.peak,'Most online at once')+K(d.deals,'Deals played')+K(d.matches,'Matches finished')+K(d.tablesMade,'Tables created')+'</div>'+
  (d.tables.length?'<table><tr><th>Table</th><th>Host</th><th>Stage</th><th>Seats</th><th>Phones</th></tr>'+rows+'</table>':'<p>No tables open right now.</p>')+
+ '<h2 style="margin:22px 0 8px">Player reports</h2>'+(d.reports&&d.reports.length?'<table><tr><th>When</th><th>Reported player</th><th>By</th><th>Table</th><th>Their last messages</th></tr>'+d.reports.map(r=>'<tr><td>'+new Date(r.at).toLocaleString()+'</td><td><b>'+esc(r.who)+'</b></td><td>'+esc(r.by)+'</td><td>'+esc(r.table)+'</td><td>'+(r.msgs.length?r.msgs.map(esc).join('<br>'):'<span class="empty">none</span>')+'</td></tr>').join('')+'</table>':'<p>No reports.</p>')+
  '<p style="font-size:13px;opacity:.75">Counts start again when the server restarts (the free Render plan sleeps after 15 minutes without players).</p>';
 }
 load();setInterval(()=>{if(key)load()},5000);
@@ -199,6 +201,11 @@ wss.on('connection', ws => {
         }
       }
       ws.send(JSON.stringify({ t: 'found', room: best }));
+    } else if (m.t === 'report' && name && m.r && typeof m.r === 'object') {
+      const s = (x, n) => String(x == null ? '' : x).replace(/[\u0000-\u001f]/g, '').slice(0, n);
+      const by = rooms.get(name)?.get(peer)?.p?.name;
+      reports.unshift({ at: Date.now(), table: s(m.r.table, 8), who: s(m.r.who, 14), by: s(by, 14), msgs: Array.isArray(m.r.msgs) ? m.r.msgs.slice(-5).map(x => s(x, 40)) : [] });
+      reports.length = Math.min(reports.length, 200);
     } else if (m.t === 'hb' && name) {
       // "Still here": sent every few seconds while the app is open. A phone with the app in the background stops sending it.
       const me = rooms.get(name)?.get(peer);
