@@ -1,0 +1,10 @@
+{
+  "name": "kerala28-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Table server for Kerala 28: links the players at each table.",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "engines": { "node": ">=18" },
+  "dependencies": { "ws": "^8.18.0" }
+}
