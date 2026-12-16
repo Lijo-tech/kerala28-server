@@ -340,9 +340,12 @@ wss.on('connection', ws => {
         for (const mm of room.values()) {
           const p = mm.p, g = p && p.g;
           if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats) || g.ph === 'end' || !awake(mm)) continue;
-          const open = g.seats.filter(x => !x || x.b).length;
-          if (!open) continue;
-          const score = (g.ph === 'lobby' ? 10 : 0) + (4 - open);
+          // seats a waiting player has already taken for the next deal are not free
+          const held = g.wq && typeof g.wq === 'object' ? Object.keys(g.wq).length : 0;
+          const open = g.seats.filter(x => !x || x.b).length - held;
+          if (open <= 0) continue;
+          // best: a table waiting to start, then one between deals; joining mid-deal means waiting for the next deal
+          const score = (g.ph === 'lobby' ? 20 : g.ph === 'done' ? 10 : 0) + (4 - open);
           if (score > bestScore) { bestScore = score; best = rn; }
         }
       }
