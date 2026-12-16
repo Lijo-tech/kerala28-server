@@ -344,11 +344,14 @@ wss.on('connection', ws => {
           if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats) || g.ph === 'end' || !awake(mm)) continue;
           // seats a waiting player has already taken for the next deal are not free
           const held = g.wq && typeof g.wq === 'object' ? Object.keys(g.wq).length : 0;
-          const open = g.seats.filter(x => !x || (x.b && !x.hp)).length - held;
+          // open: empty seats, computer players, and inactive players (left, or the computer plays their turns)
+          const inactive = (x, i) => !!x && x.p !== 'H' && (!!x.hp || (!x.b && Array.isArray(g.miss) && g.miss[i] >= 2));
+          const nInactive = g.seats.filter(inactive).length;
+          const open = g.seats.filter((x, i) => !x || x.b || inactive(x, i)).length - held;
           if (open <= 0) continue;
           // best: a table waiting to start, then one between deals; joining mid-deal means waiting for the next deal
           const withFriend = fr.size && (g.seats.some(x => x && !x.b && fr.has(String(x.id))) || (g.wq && typeof g.wq === 'object' && Object.values(g.wq).some(w => w && fr.has(String(w.id)))));
-          const score = (withFriend ? 40 : 0) + (g.ph === 'lobby' ? 20 : g.ph === 'done' ? 10 : 0) + (4 - open);
+          const score = (withFriend ? 40 : 0) + (nInactive ? 25 : 0) + (g.ph === 'lobby' ? 20 : g.ph === 'done' ? 10 : 0) + (4 - open);
           if (score > bestScore) { bestScore = score; best = rn; }
         }
       }
