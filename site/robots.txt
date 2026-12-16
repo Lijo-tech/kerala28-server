@@ -1,0 +1,6 @@
+User-agent: *
+Allow: /
+Disallow: /admin
+Disallow: /t/
+
+Sitemap: https://play.kerala28.in/sitemap.xml

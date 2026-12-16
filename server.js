@@ -181,10 +181,41 @@ function sendPlay(req, res) {
   res.writeHead(200, h);
   res.end(req.method === 'HEAD' ? undefined : gz ? PLAY.gz : PLAY.raw);
 }
+// ---------- the website: search-friendly pages in ./site (built by web-site/build.py) ----------
+// Search Console: set GOOGLE_SITE_VERIFICATION (and BING_SITE_VERIFICATION) on Render to the code from the verification meta tag.
+// When the app is live on Google Play, set PLAY_STORE_LIVE=1 to show the "Get it on Google Play" button.
+const SITE = {};
+const SITE_ROUTES = { '/': 'index.html', '/ml': 'ml.html', '/how-to-play': 'how-to-play.html', '/robots.txt': 'robots.txt', '/sitemap.xml': 'sitemap.xml' };
+const TYPES = { html: 'text/html; charset=utf-8', txt: 'text/plain; charset=utf-8', xml: 'application/xml; charset=utf-8', jpg: 'image/jpeg', png: 'image/png' };
+(function loadSite() {
+  const fs = require('fs'), path = require('path'), zlib = require('zlib'), dir = path.join(__dirname, 'site');
+  const vtag = (n, v) => v && /^[\w.-]{8,100}$/.test(v) ? `<meta name="${n}" content="${v}">` : '';
+  const verify = vtag('google-site-verification', process.env.GOOGLE_SITE_VERIFICATION) + vtag('msvalidate.01', process.env.BING_SITE_VERIFICATION);
+  const app = process.env.PLAY_STORE_LIVE === '1' ? `<a class="btn s" href="https://play.google.com/store/apps/details?id=com.kerala28.game">Get it on Google Play</a>` : '';
+  const add = (route, file) => {
+    let body; try { body = fs.readFileSync(path.join(dir, file)); } catch (_) { return; }
+    const ext = file.split('.').pop();
+    if (ext === 'html') body = Buffer.from(body.toString('utf8').replace('<!--VERIFY-->', verify).split('<!--APP-->').join(app));
+    const text = ext !== 'jpg' && ext !== 'png';
+    SITE[route] = { body, gz: text ? zlib.gzipSync(body, { level: 9 }) : null, type: TYPES[ext] || 'application/octet-stream',
+      etag: '"' + crypto.createHash('sha1').update(body).digest('hex').slice(0, 16) + '"', cache: text ? 'public, max-age=600' : 'public, max-age=604800' };
+  };
+  for (const [r, f] of Object.entries(SITE_ROUTES)) add(r, f);
+  try { for (const f of fs.readdirSync(path.join(dir, 'img'))) add('/img/' + f, 'img/' + f); } catch (_) {}
+})();
+function sendStatic(req, res, f, extra) {
+  const h = Object.assign({ 'content-type': f.type, 'cache-control': f.cache, etag: f.etag, vary: 'Accept-Encoding' }, extra || {});
+  if (req.headers['if-none-match'] === f.etag) { res.writeHead(304, h); return res.end(); }
+  const gz = f.gz && /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+  if (gz) h['content-encoding'] = 'gzip';
+  res.writeHead(200, h);
+  res.end(req.method === 'HEAD' ? undefined : gz ? f.gz : f.body);
+}
+const CANON_HOST = process.env.CANON_HOST || 'play.kerala28.in';
 for (const f of ['og.jpg', 'icon.png', 'icon-512.png']) { try { IMG[f] = require('fs').readFileSync(require('path').join(__dirname, f)); } catch (_) {} }
 const playUrl = code => `https://play.google.com/store/apps/details?id=${APP_ID}${code ? '&referrer=' + encodeURIComponent('table=' + code) : ''}`;
 const INVITE_HTML = (code, base, android) => {
-  const link = `${base}/t/${code}`, store = playUrl(code), web = `/?t=${code}`;
+  const link = `${base}/t/${code}`, store = playUrl(code), web = `/play?t=${code}`;
   const intent = `intent://${link.replace(/^https?:\/\//, '')}#Intent;scheme=https;package=${APP_ID};S.browser_fallback_url=${encodeURIComponent(store)};end`;
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Join my Kerala 28 table</title>
@@ -203,10 +234,20 @@ ${android ? `<a class="b p" href="${intent}">Open Kerala 28 and join</a><a class
 </main></body></html>`;
 };
 
-const MANIFEST = JSON.stringify({ name: 'Kerala 28', short_name: 'Kerala 28', start_url: '/', display: 'fullscreen', orientation: 'landscape',
+const MANIFEST = JSON.stringify({ name: 'Kerala 28', short_name: 'Kerala 28', start_url: '/play', display: 'fullscreen', orientation: 'landscape',
   background_color: '#3e0717', theme_color: '#7a0c2a', icons: [{ src: '/icon.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }] });
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
+  // One address for Google: pages on the old onrender.com address move to play.kerala28.in (game connections are not affected).
+  const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').toLowerCase();
+  if (reqHost.endsWith('.onrender.com') && (req.method === 'GET' || req.method === 'HEAD') &&
+      !/^\/(\.well-known\/|health$|admin\/data$)/.test(url.pathname)) {
+    res.writeHead(301, { location: `https://${CANON_HOST}${url.pathname}${url.search}` });
+    return res.end();
+  }
+  if (url.pathname.length > 1 && url.pathname.endsWith('/') && SITE[url.pathname.slice(0, -1)]) {
+    res.writeHead(301, { location: url.pathname.slice(0, -1) + url.search }); return res.end();
+  }
   if (url.pathname === '/.well-known/assetlinks.json') {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'public, max-age=3600' });
     return res.end(ASSETLINKS);
@@ -214,7 +255,7 @@ const server = http.createServer((req, res) => {
   const inv = /^\/t\/([A-Za-z0-9]{4})\/?$/.exec(url.pathname);
   if (inv) {
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').replace(/[^a-z0-9.:-]/gi, '');
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' });
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'x-robots-tag': 'noindex' });
     return res.end(INVITE_HTML(inv[1].toUpperCase(), 'https://' + host, /Android/i.test(req.headers['user-agent'] || '')));
   }
   if (/^\/(og\.jpg|icon\.png|icon-512\.png)$/.test(url.pathname) && IMG[url.pathname.slice(1)]) {
@@ -226,7 +267,7 @@ const server = http.createServer((req, res) => {
     return res.end(PRIVACY_HTML());
   }
   if (url.pathname === '/admin' || url.pathname === '/admin/') {
-    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer' });
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex' });
     return res.end(ADMIN_HTML);
   }
   if (url.pathname === '/admin/data') {
@@ -235,7 +276,9 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     return res.end(JSON.stringify(adminData()));
   }
-  if ((url.pathname === '/' || url.pathname === '/play' || url.pathname === '/play/') && PLAY.raw) return sendPlay(req, res);
+  if ((url.pathname === '/play' || url.pathname === '/play/') && PLAY.raw) return sendPlay(req, res);
+  if (SITE[url.pathname]) return sendStatic(req, res, SITE[url.pathname]);
+  if (url.pathname === '/' && PLAY.raw) return sendPlay(req, res);
   if (url.pathname === '/manifest.webmanifest') {
     res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'public, max-age=86400' });
     return res.end(MANIFEST);
