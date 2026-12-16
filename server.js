@@ -165,10 +165,26 @@ const CERTS = ['8D:F6:99:4A:30:96:7E:85:AC:AF:50:3E:2B:5A:35:47:84:12:4E:91:E1:8
 const ASSETLINKS = JSON.stringify([{ relation: ['delegate_permission/common.handle_all_urls'],
   target: { namespace: 'android_app', package_name: APP_ID, sha256_cert_fingerprints: [...new Set(CERTS)] } }]);
 const IMG = {};
-for (const f of ['og.jpg', 'icon.png']) { try { IMG[f] = require('fs').readFileSync(require('path').join(__dirname, f)); } catch (_) {} }
+// ---------- the browser version of the game: / and /play (built by build-web.sh) ----------
+const PLAY = {};
+try {
+  PLAY.raw = require('fs').readFileSync(require('path').join(__dirname, 'play.html'));
+  PLAY.gz = require('zlib').gzipSync(PLAY.raw, { level: 9 });
+  PLAY.etag = '"' + crypto.createHash('sha1').update(PLAY.raw).digest('hex').slice(0, 16) + '"';
+} catch (_) {}
+function sendPlay(req, res) {
+  const h = { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-cache', etag: PLAY.etag, vary: 'Accept-Encoding',
+    'x-frame-options': 'SAMEORIGIN', 'referrer-policy': 'strict-origin-when-cross-origin' };
+  if (req.headers['if-none-match'] === PLAY.etag) { res.writeHead(304, h); return res.end(); }
+  const gz = /\bgzip\b/.test(req.headers['accept-encoding'] || '');
+  if (gz) h['content-encoding'] = 'gzip';
+  res.writeHead(200, h);
+  res.end(req.method === 'HEAD' ? undefined : gz ? PLAY.gz : PLAY.raw);
+}
+for (const f of ['og.jpg', 'icon.png', 'icon-512.png']) { try { IMG[f] = require('fs').readFileSync(require('path').join(__dirname, f)); } catch (_) {} }
 const playUrl = code => `https://play.google.com/store/apps/details?id=${APP_ID}${code ? '&referrer=' + encodeURIComponent('table=' + code) : ''}`;
-const INVITE_HTML = (code, base) => {
-  const link = `${base}/t/${code}`, store = playUrl(code);
+const INVITE_HTML = (code, base, android) => {
+  const link = `${base}/t/${code}`, store = playUrl(code), web = `/?t=${code}`;
   const intent = `intent://${link.replace(/^https?:\/\//, '')}#Intent;scheme=https;package=${APP_ID};S.browser_fallback_url=${encodeURIComponent(store)};end`;
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Join my Kerala 28 table</title>
@@ -181,11 +197,14 @@ h1{margin:14px 0 4px;font-size:26px}.code{display:inline-block;margin:8px 0 18px
 a.b{display:block;margin:10px 0;padding:14px;border-radius:14px;font-weight:800;text-decoration:none}.p{background:linear-gradient(#fff3b0,#e0a91a);color:#3a2500}.s{border:2px solid #f1c84a;color:#f7dc7a}
 small{display:block;margin-top:16px;opacity:.75}</style></head><body><main>
 <img src="/icon.png" alt="Kerala 28"><h1>Join my Kerala 28 table</h1><div>എന്റെ 28 മേശയിലേക്ക് വരൂ</div><div class="code">${code}</div>
-<a class="b p" href="${intent}">Open Kerala 28 and join</a><a class="b s" href="${store}">Get Kerala 28 on Google Play</a>
-<small>New to the game? Install it, open it, and you will join this table automatically. Or type the code ${code} in the game and tap “Join”.<br>Just for fun · No real money</small>
+${android ? `<a class="b p" href="${intent}">Open Kerala 28 and join</a><a class="b s" href="${web}">Play in the browser</a><a class="b s" href="${store}">Get Kerala 28 on Google Play</a>`
+  : `<a class="b p" href="${web}">Play now in the browser</a><a class="b s" href="${store}">Get the Android app</a>`}
+<small>${android ? 'New to the game? Install it, open it, and you will join this table automatically.' : 'Works on laptops, iPhones and tablets. No download needed.'} Or type the code ${code} in the game and tap “Join”.<br>Just for fun · No real money</small>
 </main></body></html>`;
 };
 
+const MANIFEST = JSON.stringify({ name: 'Kerala 28', short_name: 'Kerala 28', start_url: '/', display: 'fullscreen', orientation: 'landscape',
+  background_color: '#3e0717', theme_color: '#7a0c2a', icons: [{ src: '/icon.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }] });
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   if (url.pathname === '/.well-known/assetlinks.json') {
@@ -196,9 +215,9 @@ const server = http.createServer((req, res) => {
   if (inv) {
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').replace(/[^a-z0-9.:-]/gi, '');
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' });
-    return res.end(INVITE_HTML(inv[1].toUpperCase(), 'https://' + host));
+    return res.end(INVITE_HTML(inv[1].toUpperCase(), 'https://' + host, /Android/i.test(req.headers['user-agent'] || '')));
   }
-  if ((url.pathname === '/og.jpg' || url.pathname === '/icon.png') && IMG[url.pathname.slice(1)]) {
+  if (/^\/(og\.jpg|icon\.png|icon-512\.png)$/.test(url.pathname) && IMG[url.pathname.slice(1)]) {
     res.writeHead(200, { 'content-type': url.pathname.endsWith('.jpg') ? 'image/jpeg' : 'image/png', 'cache-control': 'public, max-age=86400' });
     return res.end(IMG[url.pathname.slice(1)]);
   }
@@ -216,7 +235,12 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     return res.end(JSON.stringify(adminData()));
   }
-  res.writeHead(200, { 'content-type': 'text/plain' });
+  if ((url.pathname === '/' || url.pathname === '/play' || url.pathname === '/play/') && PLAY.raw) return sendPlay(req, res);
+  if (url.pathname === '/manifest.webmanifest') {
+    res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'public, max-age=86400' });
+    return res.end(MANIFEST);
+  }
+  res.writeHead(url.pathname === '/' || url.pathname === '/health' ? 200 : 404, { 'content-type': 'text/plain' });
   res.end(`Kerala 28 server is running. Tables open: ${rooms.size}\n`);
 });
 const wss = new WebSocketServer({ server, maxPayload: MAX_MSG });
