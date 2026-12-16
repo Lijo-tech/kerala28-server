@@ -346,7 +346,7 @@ wss.on('connection', ws => {
       // the player's friends: a table where one of them is playing comes first
       const fr = new Set(Array.isArray(m.fr) ? m.fr.slice(0, 50).map(String) : []);
       for (const [rn, room] of rooms) {
-        if (!rn.startsWith('p28-') || room.size >= MAX_PER_ROOM || skip.has(rn)) continue;
+        if (!/^[pt]28-/.test(rn) || room.size >= MAX_PER_ROOM || skip.has(rn)) continue;
         for (const mm of room.values()) {
           const p = mm.p, g = p && p.g;
           if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats) || g.ph === 'end' || !awake(mm)) continue;
