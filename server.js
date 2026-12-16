@@ -257,6 +257,14 @@ const server = http.createServer((req, res) => {
   const inv = /^\/t\/([A-Za-z0-9]{4})\/?$/.exec(url.pathname);
   if (inv) {
     const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').replace(/[^a-z0-9.:-]/gi, '');
+    const ua = req.headers['user-agent'] || '', code = inv[1].toUpperCase();
+    // People go straight to the table. Link previews (WhatsApp, Facebook, Telegram…) still get the page with its picture.
+    // Once the app is on Google Play, Android phones without the app see the page, to choose the app or the browser.
+    const bot = /bot|crawler|spider|facebookexternalhit|whatsapp|telegram|slack|discord|twitter|linkedin|skype|preview/i.test(ua);
+    if (!bot && !(process.env.PLAY_STORE_LIVE === '1' && /Android/i.test(ua))) {
+      res.writeHead(302, { location: `/play?t=${code}`, 'cache-control': 'no-store', 'x-robots-tag': 'noindex' });
+      return res.end();
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'x-robots-tag': 'noindex' });
     return res.end(INVITE_HTML(inv[1].toUpperCase(), 'https://' + host, /Android/i.test(req.headers['user-agent'] || '')));
   }
@@ -370,6 +378,8 @@ wss.on('connection', ws => {
       // "Still here": sent every few seconds while the app is open. A phone with the app in the background stops sending it.
       const me = rooms.get(name)?.get(peer);
       if (me) me.at = Date.now();
+      // answer, so a phone coming back from the background can tell its connection still works
+      try { ws.send('{"t":"hb"}'); } catch (_) {}
     } else if (m.t === 'p' && name) {
       const me = rooms.get(name)?.get(peer);
       if (!me || !m.p || typeof m.p !== 'object') return;
