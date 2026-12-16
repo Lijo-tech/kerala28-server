@@ -335,6 +335,8 @@ wss.on('connection', ws => {
       // "Play online with anyone": suggest an open public table (a free seat, or a seat a computer is playing).
       let best = null, bestScore = -1;
       const skip = new Set(Array.isArray(m.not) ? m.not.slice(0, 20).map(String) : []);
+      // the player's friends: a table where one of them is playing comes first
+      const fr = new Set(Array.isArray(m.fr) ? m.fr.slice(0, 50).map(String) : []);
       for (const [rn, room] of rooms) {
         if (!rn.startsWith('p28-') || room.size >= MAX_PER_ROOM || skip.has(rn)) continue;
         for (const mm of room.values()) {
@@ -342,10 +344,11 @@ wss.on('connection', ws => {
           if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats) || g.ph === 'end' || !awake(mm)) continue;
           // seats a waiting player has already taken for the next deal are not free
           const held = g.wq && typeof g.wq === 'object' ? Object.keys(g.wq).length : 0;
-          const open = g.seats.filter(x => !x || x.b).length - held;
+          const open = g.seats.filter(x => !x || (x.b && !x.hp)).length - held;
           if (open <= 0) continue;
           // best: a table waiting to start, then one between deals; joining mid-deal means waiting for the next deal
-          const score = (g.ph === 'lobby' ? 20 : g.ph === 'done' ? 10 : 0) + (4 - open);
+          const withFriend = fr.size && (g.seats.some(x => x && !x.b && fr.has(String(x.id))) || (g.wq && typeof g.wq === 'object' && Object.values(g.wq).some(w => w && fr.has(String(w.id)))));
+          const score = (withFriend ? 40 : 0) + (g.ph === 'lobby' ? 20 : g.ph === 'done' ? 10 : 0) + (4 - open);
           if (score > bestScore) { bestScore = score; best = rn; }
         }
       }
