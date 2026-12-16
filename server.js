@@ -234,8 +234,10 @@ ${android ? `<a class="b p" href="${intent}">Open Kerala 28 and join</a><a class
 </main></body></html>`;
 };
 
-const MANIFEST = JSON.stringify({ name: 'Kerala 28', short_name: 'Kerala 28', start_url: '/play', display: 'fullscreen', orientation: 'landscape',
-  background_color: '#3e0717', theme_color: '#7a0c2a', icons: [{ src: '/icon.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }] });
+// A tiny service worker so Android browsers offer "Add to home screen". It does not cache anything: the game always loads fresh.
+const SW_JS = "self.addEventListener('install',()=>self.skipWaiting());self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('fetch',()=>{});\n";
+const MANIFEST = JSON.stringify({ id: '/play', name: 'Kerala 28', short_name: 'Kerala 28', description: 'Play 28, the classic Kerala card game, with friends.', start_url: '/play', scope: '/', display: 'fullscreen', orientation: 'landscape',
+  background_color: '#3e0717', theme_color: '#7a0c2a', icons: [{ src: '/icon.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' }] });
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
   // One address for Google: pages on the old onrender.com address move to play.kerala28.in (game connections are not affected).
@@ -279,6 +281,10 @@ const server = http.createServer((req, res) => {
   if ((url.pathname === '/play' || url.pathname === '/play/') && PLAY.raw) return sendPlay(req, res);
   if (SITE[url.pathname]) return sendStatic(req, res, SITE[url.pathname]);
   if (url.pathname === '/' && PLAY.raw) return sendPlay(req, res);
+  if (url.pathname === '/sw.js') {
+    res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache' });
+    return res.end(SW_JS);
+  }
   if (url.pathname === '/manifest.webmanifest') {
     res.writeHead(200, { 'content-type': 'application/manifest+json', 'cache-control': 'public, max-age=86400' });
     return res.end(MANIFEST);
