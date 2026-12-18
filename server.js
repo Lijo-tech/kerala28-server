@@ -37,7 +37,7 @@ function drop(name, peer) {
   const room = rooms.get(name);
   if (!room) return;
   room.delete(peer);
-  if (!room.size) { rooms.delete(name); lastPh.delete(name); }
+  if (!room.size) { rooms.delete(name); lastPh.delete(name); holds.delete(name); }
   else broadcast(name);
 }
 
@@ -300,7 +300,13 @@ const server = http.createServer((req, res) => {
   res.writeHead(url.pathname === '/' || url.pathname === '/health' ? 200 : 404, { 'content-type': 'text/plain' });
   res.end(`Kerala 28 server is running. Tables open: ${rooms.size}\n`);
 });
-const wss = new WebSocketServer({ server, maxPayload: MAX_MSG });
+// Messages are compressed (game states shrink to about a third), with small settings so each player costs little memory.
+const wss = new WebSocketServer({ server, maxPayload: MAX_MSG, perMessageDeflate: {
+  threshold: 300, serverNoContextTakeover: true, clientNoContextTakeover: true, serverMaxWindowBits: 10, concurrencyLimit: 4,
+  zlibDeflateOptions: { memLevel: 4, level: 3 } } });
+// Seats just offered by "Play online": held for a few seconds so players who tap at the same moment spread across tables.
+const HOLD_MS = 6000, holds = new Map(); // room -> [time offered]
+const held = rn => { const h = (holds.get(rn) || []).filter(t => Date.now() - t < HOLD_MS); if (h.length) holds.set(rn, h); else holds.delete(rn); return h.length; };
 
 wss.on('connection', ws => {
   let name = null, peer = null;
@@ -320,6 +326,7 @@ wss.on('connection', ws => {
       if (existing) { clearTimeout(existing.timer); if (existing.ws && existing.ws !== ws) existing.ws.terminate(); }
       name = m.room; peer = m.peer;
       room.set(peer, { ws, p: m.p && typeof m.p === 'object' ? m.p : (existing ? existing.p : {}), timer: null, v2: m.v === 2, at: Date.now() });
+      if (!existing && holds.has(name)) { const h = holds.get(name); h.shift(); if (!h.length) holds.delete(name); }
       if (!rooms.has(name)) S.tables++;
       rooms.set(name, room);
       seen(peer); trackGame(name, room.get(peer).p);
@@ -345,17 +352,18 @@ wss.on('connection', ws => {
       const skip = new Set(Array.isArray(m.not) ? m.not.slice(0, 20).map(String) : []);
       // the player's friends: a table where one of them is playing comes first
       const fr = new Set(Array.isArray(m.fr) ? m.fr.slice(0, 50).map(String) : []);
+      const heldNow = rn => held(rn);
       for (const [rn, room] of rooms) {
         if (!/^[pt]28-/.test(rn) || room.size >= MAX_PER_ROOM || skip.has(rn)) continue;
         for (const mm of room.values()) {
           const p = mm.p, g = p && p.g;
           if (!mm.ws || !p || p.role !== 'host' || !p.pub || !g || !Array.isArray(g.seats) || g.ph === 'end' || !awake(mm)) continue;
           // seats a waiting player has already taken for the next deal are not free
-          const held = g.wq && typeof g.wq === 'object' ? Object.keys(g.wq).length : 0;
+          const held = g.wq && typeof g.wq === 'object' ? Object.keys(g.wq).length : 0, offered = heldNow(rn);
           // open: empty seats, computer players, and inactive players (left, or the computer plays their turns)
           const inactive = (x, i) => !!x && x.p !== 'H' && (!!x.hp || (!x.b && Array.isArray(g.miss) && g.miss[i] >= 2));
           const nInactive = g.seats.filter(inactive).length;
-          const open = g.seats.filter((x, i) => !x || x.b || inactive(x, i)).length - held;
+          const open = g.seats.filter((x, i) => !x || x.b || inactive(x, i)).length - held - offered;
           if (open <= 0) continue;
           // best: a table waiting to start, then one between deals; joining mid-deal means waiting for the next deal
           const withFriend = fr.size && (g.seats.some(x => x && !x.b && fr.has(String(x.id))) || (g.wq && typeof g.wq === 'object' && Object.values(g.wq).some(w => w && fr.has(String(w.id)))));
@@ -363,6 +371,7 @@ wss.on('connection', ws => {
           if (score > bestScore) { bestScore = score; best = rn; }
         }
       }
+      if (best) holds.set(best, [...(holds.get(best) || []), Date.now()]);
       ws.send(JSON.stringify({ t: 'found', room: best }));
     } else if (m.t === 'report' && name && m.r && typeof m.r === 'object') {
       const s = (x, n) => String(x == null ? '' : x).replace(/[\u0000-\u001f]/g, '').slice(0, n);
