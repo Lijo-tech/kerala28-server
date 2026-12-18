@@ -428,3 +428,12 @@ setInterval(() => {
 }, 15000);
 
 server.listen(PORT, () => console.log(`Kerala 28 server on port ${PORT}`));
+
+// Keep the server awake: Render's free plan puts a server to sleep after 15 minutes with no visits,
+// so the server visits its own public address every 10 minutes. Render sets RENDER_EXTERNAL_URL itself.
+// Turn off with KEEP_AWAKE=0 (not needed on a paid plan).
+const SELF_URL = process.env.RENDER_EXTERNAL_URL, AWAKE_EVERY = +process.env.KEEP_AWAKE_MS || 10 * 60 * 1000;
+if (SELF_URL && process.env.KEEP_AWAKE !== '0' && typeof fetch === 'function') {
+  setInterval(() => { fetch(SELF_URL.replace(/\/$/, '') + '/health', { signal: AbortSignal.timeout(20000) }).then(r => r.arrayBuffer()).catch(e => console.warn('keep-awake visit failed:', e.message)); }, AWAKE_EVERY).unref();
+  console.log('Keep-awake visits every', AWAKE_EVERY / 60000, 'minutes to', SELF_URL);
+}
