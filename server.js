@@ -286,6 +286,16 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store' });
     return res.end(JSON.stringify(adminData()));
   }
+  // The Android app: from Google Play once it is live there (PLAY_STORE_LIVE=1), until then the latest APK file.
+  if (url.pathname === '/download' || url.pathname === '/download/') {
+    if (process.env.PLAY_STORE_LIVE === '1') { res.writeHead(302, { location: 'https://play.google.com/store/apps/details?id=com.kerala28.game' }); return res.end(); }
+    const fs = require('fs'), f = require('path').join(__dirname, 'Kerala28.apk');
+    let st; try { st = fs.statSync(f); } catch (_) { res.writeHead(404, { 'content-type': 'text/plain' }); return res.end('The app download is not available yet.\n'); }
+    res.writeHead(200, { 'content-type': 'application/vnd.android.package-archive', 'content-length': st.size,
+      'content-disposition': 'attachment; filename="Kerala28.apk"', 'cache-control': 'public, max-age=300' });
+    if (req.method === 'HEAD') return res.end();
+    return fs.createReadStream(f).pipe(res);
+  }
   if ((url.pathname === '/play' || url.pathname === '/play/') && PLAY.raw) return sendPlay(req, res);
   if (SITE[url.pathname]) return sendStatic(req, res, SITE[url.pathname]);
   if (url.pathname === '/' && PLAY.raw) return sendPlay(req, res);
