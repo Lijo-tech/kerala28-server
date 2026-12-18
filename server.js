@@ -358,7 +358,9 @@ wss.on('connection', ws => {
       ws.send(JSON.stringify({ t: 'tables', tables }));
     } else if (m.t === 'find' && !name) {
       // "Play online with anyone": suggest an open public table (a free seat, or a seat a computer is playing).
-      let best = null, bestScore = -1;
+      let best = null, bestScore = -1, bestPeople = 0;
+      // real: a player alone with computer players looks for a table where real players are playing
+      const real = m.real === 1;
       const skip = new Set(Array.isArray(m.not) ? m.not.slice(0, 20).map(String) : []);
       // the player's friends: a table where one of them is playing comes first
       const fr = new Set(Array.isArray(m.fr) ? m.fr.slice(0, 50).map(String) : []);
@@ -377,12 +379,15 @@ wss.on('connection', ws => {
           if (open <= 0) continue;
           // best: a table waiting to start, then one between deals; joining mid-deal means waiting for the next deal
           const withFriend = fr.size && (g.seats.some(x => x && !x.b && fr.has(String(x.id))) || (g.wq && typeof g.wq === 'object' && Object.values(g.wq).some(w => w && fr.has(String(w.id)))));
-          const score = (withFriend ? 40 : 0) + (nInactive ? 25 : 0) + (g.ph === 'lobby' ? 20 : g.ph === 'done' ? 10 : 0) + (4 - open);
-          if (score > bestScore) { bestScore = score; best = rn; }
+          const people = g.seats.filter((x, i) => x && !x.b && !inactive(x, i)).length;
+          if (real && people < 1) continue;
+          const score = real ? people * 20 + (g.ph === 'lobby' ? 6 : g.ph === 'done' ? 4 : 0) + (withFriend ? 40 : 0)
+            : (withFriend ? 40 : 0) + (nInactive ? 25 : 0) + (g.ph === 'lobby' ? 20 : g.ph === 'done' ? 10 : 0) + (4 - open);
+          if (score > bestScore) { bestScore = score; best = rn; bestPeople = people; }
         }
       }
       if (best) holds.set(best, [...(holds.get(best) || []), Date.now()]);
-      ws.send(JSON.stringify({ t: 'found', room: best }));
+      ws.send(JSON.stringify({ t: 'found', room: best, people: bestPeople }));
     } else if (m.t === 'report' && name && m.r && typeof m.r === 'object') {
       const s = (x, n) => String(x == null ? '' : x).replace(/[\u0000-\u001f]/g, '').slice(0, n);
       const by = rooms.get(name)?.get(peer)?.p?.name;
