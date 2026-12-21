@@ -36,7 +36,7 @@ function broadcast(name) {
 function drop(name, peer) {
   const room = rooms.get(name);
   if (!room) return;
-  room.delete(peer);
+  room.delete(peer); sessEnd(name, peer);
   if (!room.size) { rooms.delete(name); lastPh.delete(name); holds.delete(name); }
   else broadcast(name);
 }
@@ -52,12 +52,62 @@ function seen(peer) {
   if (S.day !== d) { S.day = d; S.today = new Set(); }
   S.today.add(peer); if (S.all.size < 100000) S.all.add(peer);
 }
+// ---------- player history for the admin page ----------
+// One row per player visit to a table: name, table, when they came and left, deals played. Kept in memory for 30 days
+// (at most 5000 rows); with DATA_DIR set (a Render disk) it is also saved to a file, so it survives restarts.
+const SESS_MAX = 5000, SESS_DAYS = 30, sessions = [], liveS = new Map(); // room|peer -> row
+const HOURS = []; // {t, on, play}: players online and at tables, every 5 minutes, 7 days
+let sessN = 0;
+const sname = x => String(x == null ? '' : x).replace(/[\u0000-\u001f]/g, '').slice(0, 14);
+function sessTouch(room, peer, p) {
+  if (!/^[pt]28-/.test(room) || !p || typeof p !== 'object') return;
+  const k = room + '|' + peer; let r = liveS.get(k);
+  if (!r) {
+    if (!p.name) return;
+    r = { id: ++sessN, name: sname(p.name), pid: typeof p.pid === 'string' ? p.pid.slice(0, 12) : '', table: room.slice(4).toUpperCase(), pub: room.startsWith('p28-') ? 1 : 0, start: Date.now(), end: 0, deals: 0, app: p.dv ? 1 : 0, host: 0 };
+    sessions.push(r); liveS.set(k, r);
+    while (sessions.length > SESS_MAX) sessions.shift();
+  }
+  if (p.name && sname(p.name) !== r.name) r.name = sname(p.name);
+  if (p.role === 'host') r.host = 1;
+  if (p.dv) r.app = 1;
+}
+function sessEnd(room, peer) { const k = room + '|' + peer, r = liveS.get(k); if (r) { r.end = Date.now(); liveS.delete(k); } }
+function sessDeal(room, g) {
+  // a deal finished: every real player at that table played one more deal
+  const ids = new Set((Array.isArray(g.seats) ? g.seats : []).filter(x => x && !x.b && x.id).map(x => String(x.id)));
+  for (const [k, r] of liveS) if (k.startsWith(room + '|') && ids.has(r.pid)) r.deals++;
+}
+const DATA_FILE = process.env.DATA_DIR ? require('path').join(process.env.DATA_DIR, 'kerala28-admin.json') : '';
+function saveHist() {
+  if (!DATA_FILE) return;
+  try { require('fs').writeFileSync(DATA_FILE + '.tmp', JSON.stringify({ sessions, HOURS, sessN })); require('fs').renameSync(DATA_FILE + '.tmp', DATA_FILE); } catch (e) { console.warn('could not save admin history:', e.message); }
+}
+try {
+  if (DATA_FILE) {
+    const d = JSON.parse(require('fs').readFileSync(DATA_FILE, 'utf8'));
+    // a visit still open when the server stopped ends at the last time it was seen
+    for (const r of d.sessions || []) { if (!r.end) r.end = r.start; sessions.push(r); }
+    for (const h of d.HOURS || []) HOURS.push(h);
+    sessN = d.sessN || sessions.length;
+  }
+} catch (_) {}
+setInterval(() => {
+  const now = Date.now(), old = now - SESS_DAYS * 864e5;
+  while (sessions.length && sessions[0].start < old && sessions[0].end) sessions.shift();
+  let play = 0; for (const [rn, room] of rooms) if (/^[pt]28-/.test(rn)) for (const m of room.values()) if (m.ws) play++;
+  HOURS.push({ t: now, on: online(), play });
+  while (HOURS.length && HOURS[0].t < now - 7 * 864e5) HOURS.shift();
+  saveHist();
+}, 5 * 60 * 1000).unref();
+process.on('SIGTERM', () => { const now = Date.now(); for (const r of liveS.values()) r.end = now; saveHist(); process.exit(0); });
+
 function trackGame(room, p) {
   const ph = p && p.role === 'host' && p.g && p.g.ph;
   if (!ph) return;
   const was = lastPh.get(room);
   if (ph !== was) {
-    if (ph === 'done' || ph === 'end') S.deals++;
+    if (ph === 'done' || ph === 'end') { S.deals++; if (was !== 'done' && was !== 'end') sessDeal(room, p.g); }
     if (ph === 'end') S.matches++;
     lastPh.set(room, ph);
   }
@@ -83,6 +133,8 @@ function adminData() {
     now: Date.now(), up: Date.now() - STARTED, online: online(), players, tables,
     peak: S.peak, peakAt: S.peakAt, conns: S.conns, today: S.today.size, all: S.all.size,
     deals: S.deals, matches: S.matches, tablesMade: S.tables, reports: reports.slice(0, 50),
+    sessions: sessions.slice(-1500).reverse(),
+    hours: HOURS, saved: !!DATA_FILE,
   };
 }
 function keyOk(k) {
@@ -107,7 +159,22 @@ form{max-width:340px;margin:60px auto;background:#fbf5e4;color:#2a1f0c;padding:2
 input,button{font:inherit;padding:10px;border-radius:10px;border:1px solid #b0a080;width:100%;box-sizing:border-box;margin-top:8px}
 button{background:#c62828;color:#fff;border:0;font-weight:700}
 #st{margin-left:auto;font-size:13px;opacity:.85}.err{color:#c62828}
-</style></head><body><header><h1>Kerala 28 <b>admin</b></h1><span id="st"></span></header><main id="m"></main>
+h2{margin:26px 0 8px;font-size:19px;color:#f1d27a}
+.bars{display:flex;align-items:flex-end;gap:3px;height:150px;background:#fbf5e4;border-radius:14px;padding:12px 10px 0;border:3px solid #d4a72c}
+.bars div{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;min-width:0}
+.bars i{display:block;width:100%;background:#c9971c;border-radius:4px 4px 0 0;min-height:2px}
+.bars b{font-size:11px;color:#2a1f0c;margin-bottom:2px}.bars span{font-size:10px;color:#6b5a3a;padding:3px 0 4px;white-space:nowrap}
+.tools{display:flex;gap:8px;flex-wrap:wrap;margin:6px 0 10px}.tools input,.tools select{width:auto;flex:1;min-width:150px;margin:0;background:#fbf5e4}
+.tabs{display:flex;gap:6px;margin-bottom:8px}.tabs button{width:auto;margin:0;padding:7px 14px;background:#5a1020;border:2px solid #d4a72c}.tabs button.on{background:#d4a72c;color:#2a1f0c}
+.now{background:#2e9e4f;color:#fff;border-radius:8px;padding:1px 7px;font-size:12px;white-space:nowrap}
+.dev{font-size:12px;color:#6b5a3a}.note{font-size:13px;opacity:.75}
+</style></head><body><header><h1>Kerala 28 <b>admin</b></h1><span id="st"></span></header><main><div id="m"></div><div id="hist" hidden>
+<h2>Players online by hour · last 24 hours</h2><div class="bars" id="hrs"></div>
+<h2>Last 7 days</h2><div id="days"></div>
+<h2>Player history</h2>
+<div class="tools"><input id="q" type="search" placeholder="Search a player name" autocomplete="off"><select id="when"><option value="all">Last 30 days</option><option value="today">Today</option><option value="now">Playing now</option></select></div>
+<div class="tabs"><button id="tP" class="on">By player</button><button id="tV">Each visit</button></div>
+<div id="ss"></div><p class="note" id="hnote"></p></div></main>
 <script>
 const m=document.getElementById('m'),st=document.getElementById('st');let key=sessionStorage.getItem('k28admin')||'';
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -120,14 +187,51 @@ async function load(){
  let r;try{r=await fetch('admin/data',{headers:{'x-admin-key':key},cache:'no-store'})}catch(e){st.textContent='Offline, retrying…';return}
  if(r.status===401){key='';sessionStorage.removeItem('k28admin');return login('Wrong password')}
  if(r.status===503)return m.innerHTML='<p>Admin page is off. Add ADMIN_KEY in Render → Environment.</p>';
- const d=await r.json();st.textContent='Updated '+new Date(d.now).toLocaleTimeString()+' · server up '+dur(d.up);
+ const d=await r.json();D=d;setTimeout(hist,0);st.textContent='Updated '+new Date(d.now).toLocaleTimeString()+' · server up '+dur(d.up);
  const K=(v,l)=>'<div><b>'+v+'</b><span>'+l+'</span></div>';
  const rows=d.tables.map(t=>'<tr><td><b>'+esc(t.code)+'</b><br>'+(t.pub?'<span class="pub">Public</span>':'<span class="prv">Private</span>')+'</td><td>'+esc(t.host||'—')+'</td><td>'+(PH[t.ph]||esc(t.ph))+(t.score?'<br><small>Score '+t.score[0]+' – '+t.score[1]+'</small>':'')+'</td><td>'+[0,1,2,3].map(i=>{const s=t.seats[i];return s?(s.cpu?'<span class="cpu">'+esc(s.n)+' (CPU)</span>':esc(s.n)):'<span class="empty">empty</span>'}).join('<br>')+'</td><td>'+t.connected+(t.away?' <small>(+'+t.away+' reconnecting)</small>':'')+'</td></tr>').join('');
  m.innerHTML='<div class="k">'+K(d.online,'Online now')+K(d.players,'At tables now')+K(d.tables.length,'Tables open')+K(d.tables.filter(t=>t.pub).length,'Public tables')+K(d.today,'Players today')+K(d.all,'Players since restart')+K(d.peak,'Most online at once')+K(d.deals,'Deals played')+K(d.matches,'Matches finished')+K(d.tablesMade,'Tables created')+'</div>'+
  (d.tables.length?'<table><tr><th>Table</th><th>Host</th><th>Stage</th><th>Seats</th><th>Phones</th></tr>'+rows+'</table>':'<p>No tables open right now.</p>')+
- '<h2 style="margin:22px 0 8px">Player reports</h2>'+(d.reports&&d.reports.length?'<table><tr><th>When</th><th>Reported player</th><th>By</th><th>Table</th><th>Their last messages</th></tr>'+d.reports.map(r=>'<tr><td>'+new Date(r.at).toLocaleString()+'</td><td><b>'+esc(r.who)+'</b></td><td>'+esc(r.by)+'</td><td>'+esc(r.table)+'</td><td>'+(r.msgs.length?r.msgs.map(esc).join('<br>'):'<span class="empty">none</span>')+'</td></tr>').join('')+'</table>':'<p>No reports.</p>')+
+ '<h2>Player reports</h2>'+(d.reports&&d.reports.length?'<table><tr><th>When</th><th>Reported player</th><th>By</th><th>Table</th><th>Their last messages</th></tr>'+d.reports.map(r=>'<tr><td>'+new Date(r.at).toLocaleString()+'</td><td><b>'+esc(r.who)+'</b></td><td>'+esc(r.by)+'</td><td>'+esc(r.table)+'</td><td>'+(r.msgs.length?r.msgs.map(esc).join('<br>'):'<span class="empty">none</span>')+'</td></tr>').join('')+'</table>':'<p>No reports.</p>')+
  '<p style="font-size:13px;opacity:.75">Counts start again when the server restarts (the free Render plan sleeps after 15 minutes without players).</p>';
 }
+let D=null,tab='P';
+const IST={timeZone:'Asia/Kolkata'};
+const tm=t=>new Date(t).toLocaleString('en-IN',Object.assign({day:'numeric',month:'short',hour:'numeric',minute:'2-digit'},IST));
+const dkey=t=>new Date(t).toLocaleDateString('en-CA',IST);
+const len=r=>Math.max(0,(r.end||Date.now())-r.start);
+const hm=ms=>{const m=Math.round(ms/60000);return m<1?'under 1 min':m<60?m+' min':Math.floor(m/60)+' h '+(m%60)+' min'};
+const who=r=>r.pid||('n:'+r.name);
+function hist(){
+ const d=D;if(!d||!d.sessions)return;document.getElementById('hist').hidden=false;
+ // by hour: the most players online in each of the last 24 hours (India time)
+ const now=Date.now(),H=3600000,start=Math.floor(now/H)*H-23*H,b=[];
+ for(let i=0;i<24;i++)b.push({t:start+i*H,v:0});
+ for(const h of d.hours||[]){const i=Math.floor((h.t-start)/H);if(i>=0&&i<24)b[i].v=Math.max(b[i].v,h.on)}
+ b[23].v=Math.max(b[23].v,d.online);const mx=Math.max(1,...b.map(x=>x.v));
+ document.getElementById('hrs').innerHTML=b.map((x,i)=>'<div title="'+tm(x.t)+': '+x.v+' online"><b>'+(x.v||'')+'</b><i style="height:'+Math.round(x.v/mx*100)+'%"></i><span>'+(i%3===0?new Date(x.t).toLocaleTimeString('en-IN',Object.assign({hour:'numeric'},IST)).replace(' ',''):'&nbsp;')+'</span></div>').join('');
+ // last 7 days
+ const days={};for(const r of d.sessions){const k=dkey(r.start);const o=days[k]||(days[k]={p:new Set(),v:0,ms:0,dl:0,app:new Set()});o.p.add(who(r));o.v++;o.ms+=len(r);o.dl+=r.deals;if(r.app)o.app.add(who(r))}
+ const ks=Object.keys(days).sort().reverse().slice(0,7);
+ document.getElementById('days').innerHTML=ks.length?'<table><tr><th>Day</th><th>Players</th><th>Visits</th><th>Time played</th><th>Deals</th><th>Using the app</th></tr>'+ks.map(k=>{const o=days[k];return '<tr><td>'+new Date(k+'T12:00:00').toLocaleDateString('en-IN',{weekday:'short',day:'numeric',month:'short'})+'</td><td><b>'+o.p.size+'</b></td><td>'+o.v+'</td><td>'+hm(o.ms)+'</td><td>'+o.dl+'</td><td>'+o.app.size+'</td></tr>'}).join('')+'</table>':'<p>No games yet.</p>';
+ // player history
+ const q=document.getElementById('q').value.trim().toLowerCase(),w=document.getElementById('when').value,today=dkey(now);
+ const rows=d.sessions.filter(r=>(!q||r.name.toLowerCase().includes(q))&&(w==='all'||(w==='now'?!r.end:dkey(r.start)===today)));
+ let html;
+ if(tab==='P'){
+  const P=new Map();for(const r of rows){const k=who(r);let o=P.get(k);if(!o){o={name:r.name,v:0,ms:0,dl:0,last:0,first:r.start,now:0,app:0,names:new Set()};P.set(k,o)}o.v++;o.ms+=len(r);o.dl+=r.deals;o.last=Math.max(o.last,r.end||now);o.first=Math.min(o.first,r.start);if(!r.end)o.now=1;if(r.app)o.app=1;o.names.add(r.name)}
+  const ps=[...P.values()].sort((a,b)=>b.now-a.now||b.last-a.last).slice(0,300);
+  html=ps.length?'<table><tr><th>Player</th><th>Last seen</th><th>Visits</th><th>Time played</th><th>Deals</th><th>First seen</th></tr>'+ps.map(o=>'<tr><td><b>'+esc(o.name)+'</b>'+(o.names.size>1?'<br><small class="dev">also: '+esc([...o.names].filter(n=>n!==o.name).join(', '))+'</small>':'')+'<br><span class="dev">'+(o.app?'App':'Browser')+'</span></td><td>'+(o.now?'<span class="now">Playing now</span>':tm(o.last))+'</td><td>'+o.v+'</td><td>'+hm(o.ms)+'</td><td>'+o.dl+'</td><td>'+tm(o.first)+'</td></tr>').join('')+'</table>':'<p>No players found.</p>';
+ }else{
+  const vs=rows.slice(0,400);
+  html=vs.length?'<table><tr><th>Player</th><th>Came</th><th>Left</th><th>Time</th><th>Table</th><th>Deals</th></tr>'+vs.map(r=>'<tr><td><b>'+esc(r.name)+'</b>'+(r.host?' <small class="dev">(opened the table)</small>':'')+'<br><span class="dev">'+(r.app?'App':'Browser')+'</span></td><td>'+tm(r.start)+'</td><td>'+(r.end?tm(r.end):'<span class="now">Playing now</span>')+'</td><td>'+hm(len(r))+'</td><td>'+esc(r.table)+' '+(r.pub?'<span class="pub">Public</span>':'<span class="prv">Private</span>')+'</td><td>'+r.deals+'</td></tr>').join('')+'</table>'+(rows.length>400?'<p class="note">Showing the newest 400 of '+rows.length+' visits. Search a name to find older ones.</p>':''):'<p>No visits found.</p>';
+ }
+ document.getElementById('ss').innerHTML=html;
+ document.getElementById('hnote').textContent='Times are India time. The history keeps the last 30 days'+(d.saved?'.':', but starts again when the server restarts or is updated (add a Render disk and set DATA_DIR to keep it).');
+}
+document.getElementById('q').oninput=hist;document.getElementById('when').onchange=hist;
+document.getElementById('tP').onclick=()=>{tab='P';document.getElementById('tP').className='on';document.getElementById('tV').className='';hist()};
+document.getElementById('tV').onclick=()=>{tab='V';document.getElementById('tV').className='on';document.getElementById('tP').className='';hist()};
 load();setInterval(()=>{if(key)load()},5000);
 </script></body></html>`;
 
@@ -136,14 +240,15 @@ load();setInterval(()=>{if(key)load()},5000);
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const PRIVACY_HTML = () => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kerala 28 – Privacy policy</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:0 auto;padding:24px;color:#222}h1{color:#7a1230}h2{margin-top:28px;font-size:19px}</style></head><body>
-<h1>Kerala 28 – Privacy policy</h1><p>Last updated: 19 December 2026</p>
+<h1>Kerala 28 – Privacy policy</h1><p>Last updated: 21 December 2026</p>
 <p>Kerala 28 is a card game. This policy explains what information the game uses and why. The game has no accounts or sign-in, and it does not show ads or use analytics or tracking tools.</p>
 <h2>Information kept only on your phone</h2>
 <p>Your player name, your chosen picture (or a photo you pick from your phone), your settings, your game statistics (games played and won) and your last few chat messages are saved on your phone only. A player number identifies your phone, so that you get your seat back if your connection drops during a game and your friends can find you. Uninstalling the game, or clearing its data, deletes all of this (in the Android app the player number is made from the scrambled phone code below, so it comes back the same after a reinstall).</p>
 <h2>One seat per phone</h2>
 <p>So that one person cannot take two seats at the same table (and see their partner&#39;s cards), the game checks whether two players at a table are on the same phone. In the Android app it uses a scrambled code made from the phone&#39;s Android ID; in a web browser it uses a few details of the screen and graphics chip. Before anything leaves the phone, this code is scrambled again with the table code, so it is different at every table and cannot be used to follow you from one table to another. It is used only at the table you are playing at, for this check, is not saved by the server, and is not used for ads or analytics.</p>
 <h2>Information shared when you play online</h2>
-<p>When you join an online table, the game sends your player name, picture or photo, level and game statistics, your moves, and your chat messages to the other players at that table, through the Kerala 28 game server. The server passes this information on while the game is being played. It does not save it.</p>
+<p>When you join an online table, the game sends your player name, picture or photo, level and game statistics, your moves, and your chat messages to the other players at that table, through the Kerala 28 game server. The server passes this information on while the game is being played. It does not save your moves or chat messages.</p>
+<p>So the game can be run well (how many people play, at what times, and to deal with reports), the server keeps a short play history: your player name, your player number, the table code, when you joined and left the table, how many deals you played, and whether you used the app or a web browser. Only the game&#39;s operator can see it. It is deleted after 30 days.</p>
 <p>The server is hosted by Render (render.com). Like any internet service, it receives your phone's IP address in order to connect. That address is used only to run the connection and is not stored by the game.</p>
 <h2>Reports</h2>
 <p>If a player reports another player for bad chat messages, the report (the two player names, the table code and the reported player's last few messages) is kept on the server so it can be reviewed. Reports are deleted when the server restarts, usually within a few days.</p>
@@ -341,7 +446,7 @@ wss.on('connection', ws => {
       if (!existing && holds.has(name)) { const h = holds.get(name); h.shift(); if (!h.length) holds.delete(name); }
       if (!rooms.has(name)) S.tables++;
       rooms.set(name, room);
-      seen(peer); trackGame(name, room.get(peer).p);
+      seen(peer); sessTouch(name, peer, room.get(peer).p); trackGame(name, room.get(peer).p);
       ws.send(JSON.stringify({ t: 'hello', ice: ICE }));
       broadcast(name);
     } else if (m.t === 'list' && !name) {
@@ -410,7 +515,7 @@ wss.on('connection', ws => {
       const me = rooms.get(name)?.get(peer);
       if (!me || !m.p || typeof m.p !== 'object') return;
       me.p = m.p; me.at = Date.now();
-      trackGame(name, me.p);
+      sessTouch(name, peer, me.p); trackGame(name, me.p);
       // Newer apps get only the player who changed (much less data per move); older apps still get everyone.
       const room = rooms.get(name);
       let full = null;
