@@ -25,8 +25,21 @@ try { if (process.env.ICE_SERVERS) ICE = JSON.parse(process.env.ICE_SERVERS); } 
 const AWAKE_MS = +process.env.AWAKE_MS || 30 * 1000;
 const awake = mm => Date.now() - (mm.at || 0) < AWAKE_MS;
 function snapshot(room) {
-  return JSON.stringify({ t: 'peers', peers: [...room].map(([peer, m]) => ({ peer, p: m.p })) });
+  return JSON.stringify({ t: 'peers', peers: [...room].map(([peer, m]) => ({ peer, p: m.p, st: m.ws ? (m.st || '') : 'off' })) });
 }
+// A player's connection: '' fine, 'off' lost (the seat is held for a while), 'zz' the app stopped answering (asleep in the
+// background). The table is told at once, so the game does not wait for that player.
+function setSt(name, peer, st) {
+  const room = rooms.get(name), me = room && room.get(peer);
+  if (!me || (me.st || '') === st) return;
+  me.st = st;
+  const msg = JSON.stringify({ t: 'st', peer, s: st });
+  for (const [pid, mm] of room) if (pid !== peer && mm.ws && mm.ws.readyState === 1 && mm.v2) mm.ws.send(msg);
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [rn, room] of rooms) for (const [peer, m] of room) if (m.ws && m.hb && now - m.at > 17000) setSt(rn, peer, 'zz');
+}, 4000).unref();
 function broadcast(name) {
   const room = rooms.get(name);
   if (!room) return;
@@ -508,13 +521,13 @@ wss.on('connection', ws => {
     } else if (m.t === 'hb' && name) {
       // "Still here": sent every few seconds while the app is open. A phone with the app in the background stops sending it.
       const me = rooms.get(name)?.get(peer);
-      if (me) me.at = Date.now();
+      if (me) { me.at = Date.now(); me.hb = 1; if (me.st) setSt(name, peer, ''); }
       // answer, so a phone coming back from the background can tell its connection still works
       try { ws.send('{"t":"hb"}'); } catch (_) {}
     } else if (m.t === 'p' && name) {
       const me = rooms.get(name)?.get(peer);
       if (!me || !m.p || typeof m.p !== 'object') return;
-      me.p = m.p; me.at = Date.now();
+      me.p = m.p; me.at = Date.now(); if (me.st) setSt(name, peer, '');
       sessTouch(name, peer, me.p); trackGame(name, me.p);
       // Newer apps get only the player who changed (much less data per move); older apps still get everyone.
       const room = rooms.get(name);
@@ -535,7 +548,7 @@ wss.on('connection', ws => {
     if (!name) return;
     const me = rooms.get(name)?.get(peer);
     if (!me || me.ws !== ws) return; // replaced by a reconnect
-    me.ws = null;
+    me.ws = null; setSt(name, peer, 'off');
     me.timer = setTimeout(() => drop(name, peer), GRACE_MS);
   });
 });
@@ -547,7 +560,7 @@ setInterval(() => {
     ws.isAlive = false;
     ws.ping();
   }
-}, 15000);
+}, 4000); // every 4 s, so a phone that lost its signal is noticed within 8 s
 
 server.listen(PORT, () => console.log(`Kerala 28 server on port ${PORT}`));
 
