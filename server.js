@@ -113,7 +113,86 @@ setInterval(() => {
   while (HOURS.length && HOURS[0].t < now - 7 * 864e5) HOURS.shift();
   saveHist();
 }, 5 * 60 * 1000).unref();
-process.on('SIGTERM', () => { const now = Date.now(); for (const r of liveS.values()) r.end = now; saveHist(); process.exit(0); });
+
+// ---------- Player accounts: "Continue with Google" ----------
+// A player who signs in keeps their name, picture, stats and friends on any phone.
+// We keep only: the Google account number (not the email), the first name, and the game's own saved data.
+// GOOGLE_CLIENT_ID is the "Web application" client ID from Google Cloud (public, not a secret).
+// Accounts are saved to a file only when DATA_DIR (a Render disk) is set; without it they are lost on restart.
+const GOOGLE_IDS = String(process.env.GOOGLE_CLIENT_ID || '').split(',').map(x => x.trim()).filter(Boolean);
+const ACC_FILE = process.env.DATA_DIR ? require('path').join(process.env.DATA_DIR, 'kerala28-accounts.json') : '';
+const ACC_MAX = 40000; // biggest saved data per player (bytes)
+let accounts = new Map(), accSecret = process.env.ACCOUNT_SECRET || '', accDirty = false;
+try {
+  if (ACC_FILE) { const d = JSON.parse(require('fs').readFileSync(ACC_FILE, 'utf8')); accounts = new Map(Object.entries(d.a || {})); if (!accSecret) accSecret = d.k || ''; }
+} catch (_) {}
+if (!accSecret) accSecret = crypto.randomBytes(32).toString('hex');
+function saveAcc() {
+  if (!ACC_FILE || !accDirty) return; accDirty = false;
+  try { const fs = require('fs'); fs.writeFileSync(ACC_FILE + '.tmp', JSON.stringify({ k: accSecret, a: Object.fromEntries(accounts) })); fs.renameSync(ACC_FILE + '.tmp', ACC_FILE); }
+  catch (e) { console.warn('could not save accounts', e.message); }
+}
+setInterval(saveAcc, 15000).unref();
+// The game's own sign-in token (kept on the phone): account key and time, signed with accSecret. Lasts a year.
+const accSign = k => { const b = Buffer.from(JSON.stringify({ k, t: Date.now() })).toString('base64url'); return b + '.' + crypto.createHmac('sha256', accSecret).update(b).digest('base64url'); };
+function accCheck(tok) {
+  const [b, sig] = String(tok || '').split('.'); if (!b || !sig) return '';
+  const want = crypto.createHmac('sha256', accSecret).update(b).digest('base64url');
+  if (sig.length !== want.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return '';
+  try { const x = JSON.parse(Buffer.from(b, 'base64url').toString()); return Date.now() - x.t < 366 * 864e5 && accounts.has(x.k) ? x.k : ''; } catch (_) { return ''; }
+}
+// Google's sign-in token is checked here: Google's signature, our client ID, not expired.
+let gCerts = { keys: [], at: 0 };
+async function googleKeys(force) {
+  if (!force && gCerts.keys.length && Date.now() - gCerts.at < 3600e3) return gCerts.keys;
+  const r = await fetch('https://www.googleapis.com/oauth2/v3/certs'); const j = await r.json();
+  gCerts = { keys: j.keys || [], at: Date.now() }; return gCerts.keys;
+}
+async function googleCheck(idt) {
+  const parts = String(idt || '').split('.'); if (parts.length !== 3) throw new Error('bad token');
+  const head = JSON.parse(Buffer.from(parts[0], 'base64url').toString()), body = JSON.parse(Buffer.from(parts[1], 'base64url').toString());
+  if (head.alg !== 'RS256') throw new Error('bad token');
+  let jwk = (await googleKeys()).find(k => k.kid === head.kid); if (!jwk) jwk = (await googleKeys(true)).find(k => k.kid === head.kid);
+  if (!jwk) throw new Error('unknown key');
+  const ok = crypto.verify('RSA-SHA256', Buffer.from(parts[0] + '.' + parts[1]), crypto.createPublicKey({ key: jwk, format: 'jwk' }), Buffer.from(parts[2], 'base64url'));
+  if (!ok) throw new Error('bad signature');
+  if (!['accounts.google.com', 'https://accounts.google.com'].includes(body.iss)) throw new Error('bad issuer');
+  if (!GOOGLE_IDS.includes(body.aud)) throw new Error('not our app');
+  if (!(body.exp * 1000 > Date.now() - 60000)) throw new Error('expired');
+  if (!body.sub) throw new Error('no account');
+  return { sub: String(body.sub), name: String(body.given_name || body.name || '').slice(0, 14) };
+}
+function readJson(req, max) {
+  return new Promise((ok, no) => { let n = 0; const b = [];
+    req.on('data', c => { n += c.length; if (n > max) { no(new Error('too big')); req.destroy(); } else b.push(c); });
+    req.on('end', () => { try { ok(JSON.parse(Buffer.concat(b).toString() || '{}')); } catch (e) { no(e); } }); req.on('error', no); });
+}
+const apiOut = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' }); res.end(JSON.stringify(obj)); };
+async function accountApi(req, res, path) {
+  if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, GET', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' }); return res.end(); }
+  if (path === '/api/config') return apiOut(res, 200, { google: GOOGLE_IDS[0] || '', kept: !!ACC_FILE });
+  if (req.method !== 'POST') return apiOut(res, 405, { err: 'post' });
+  let q; try { q = await readJson(req, ACC_MAX + 4000); } catch (_) { return apiOut(res, 400, { err: 'bad request' }); }
+  if (path === '/api/login') {
+    if (!GOOGLE_IDS.length) return apiOut(res, 503, { err: 'Google sign-in is not set up yet' });
+    let g; try { g = await googleCheck(q.google); } catch (e) { return apiOut(res, 401, { err: 'Google sign-in failed: ' + e.message }); }
+    const k = 'g:' + g.sub, a = accounts.get(k), now = Date.now();
+    if (a) { a.l = now; accDirty = true; return apiOut(res, 200, { tok: accSign(k), name: a.n || g.name, data: a.d || null, t: a.t || 0 }); }
+    accounts.set(k, { n: g.name, c: now, l: now, t: 0, d: null }); accDirty = true; S.accNew = (S.accNew || 0) + 1;
+    return apiOut(res, 200, { tok: accSign(k), name: g.name, data: null, t: 0, fresh: 1 });
+  }
+  const k = accCheck(q.tok); if (!k) return apiOut(res, 401, { err: 'signed out' });
+  const a = accounts.get(k);
+  if (path === '/api/load') { a.l = Date.now(); accDirty = true; return apiOut(res, 200, { data: a.d || null, t: a.t || 0, name: a.n }); }
+  if (path === '/api/save') {
+    const d = typeof q.data === 'string' ? q.data : '';
+    if (!d || d.length > ACC_MAX) return apiOut(res, 400, { err: 'too big' });
+    a.d = d; a.t = Date.now(); a.l = a.t; accDirty = true; return apiOut(res, 200, { ok: 1, t: a.t });
+  }
+  if (path === '/api/delete') { accounts.delete(k); accDirty = true; saveAcc(); return apiOut(res, 200, { ok: 1 }); }
+  return apiOut(res, 404, { err: 'unknown' });
+}
+process.on('SIGTERM', () => { const now = Date.now(); for (const r of liveS.values()) r.end = now; saveHist(); accDirty = true; saveAcc(); process.exit(0); });
 
 function trackGame(room, p) {
   const ph = p && p.role === 'host' && p.g && p.g.ph;
@@ -147,7 +226,7 @@ function adminData() {
     peak: S.peak, peakAt: S.peakAt, conns: S.conns, today: S.today.size, all: S.all.size,
     deals: S.deals, matches: S.matches, tablesMade: S.tables, reports: reports.slice(0, 50),
     sessions: sessions.slice(-1500).reverse(),
-    hours: HOURS, saved: !!DATA_FILE,
+    hours: HOURS, saved: !!DATA_FILE, accounts: accounts.size, accNew: S.accNew || 0, google: GOOGLE_IDS.length > 0,
   };
 }
 function keyOk(k) {
@@ -240,7 +319,7 @@ function hist(){
   html=vs.length?'<table><tr><th>Player</th><th>Came</th><th>Left</th><th>Time</th><th>Table</th><th>Deals</th></tr>'+vs.map(r=>'<tr><td><b>'+esc(r.name)+'</b>'+(r.host?' <small class="dev">(opened the table)</small>':'')+'<br><span class="dev">'+(r.app?'App':'Browser')+'</span></td><td>'+tm(r.start)+'</td><td>'+(r.end?tm(r.end):'<span class="now">Playing now</span>')+'</td><td>'+hm(len(r))+'</td><td>'+esc(r.table)+' '+(r.pub?'<span class="pub">Public</span>':'<span class="prv">Private</span>')+'</td><td>'+r.deals+'</td></tr>').join('')+'</table>'+(rows.length>400?'<p class="note">Showing the newest 400 of '+rows.length+' visits. Search a name to find older ones.</p>':''):'<p>No visits found.</p>';
  }
  document.getElementById('ss').innerHTML=html;
- document.getElementById('hnote').textContent='Times are India time. The history keeps the last 30 days'+(d.saved?'.':', but starts again when the server restarts or is updated (add a Render disk and set DATA_DIR to keep it).');
+ document.getElementById('hnote').textContent='Times are India time. The history keeps the last 30 days'+(d.saved?'.':', but starts again when the server restarts or is updated (add a Render disk and set DATA_DIR to keep it).'); document.getElementById('hnote').textContent+=' Google accounts: '+(d.google?d.accounts+' saved'+(d.accNew?' ('+d.accNew+' new since the server started)':''):'sign-in not set up (GOOGLE_CLIENT_ID)')+'.';
 }
 document.getElementById('q').oninput=hist;document.getElementById('when').onchange=hist;
 document.getElementById('tP').onclick=()=>{tab='P';document.getElementById('tP').className='on';document.getElementById('tV').className='';hist()};
@@ -253,10 +332,14 @@ load();setInterval(()=>{if(key)load()},5000);
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const PRIVACY_HTML = () => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kerala 28 – Privacy policy</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:0 auto;padding:24px;color:#222}h1{color:#7a1230}h2{margin-top:28px;font-size:19px}</style></head><body>
-<h1>Kerala 28 – Privacy policy</h1><p>Last updated: 21 December 2026</p>
-<p>Kerala 28 is a card game. This policy explains what information the game uses and why. The game has no accounts or sign-in, and it does not show ads or use analytics or tracking tools.</p>
+<h1>Kerala 28 – Privacy policy</h1><p>Last updated: 22 December 2026</p>
+<p>Kerala 28 is a card game. This policy explains what information the game uses and why. You can play without an account. Signing in with Google is optional. The game does not show ads or use analytics or tracking tools.</p>
 <h2>Information kept only on your phone</h2>
 <p>Your player name, your chosen picture (or a photo you pick from your phone), your settings, your game statistics (games played and won) and your last few chat messages are saved on your phone only. A player number identifies your phone, so that you get your seat back if your connection drops during a game and your friends can find you. Uninstalling the game, or clearing its data, deletes all of this (in the Android app the player number is made from the scrambled phone code below, so it comes back the same after a reinstall).</p>
+<h2>Signing in with Google (optional)</h2>
+<p>If you choose &quot;Continue with Google&quot;, Google tells the game server your Google account number and your first name. The server keeps your Google account number (to recognise you next time), your first name, and the game data you save to your account: your player name, picture or photo, player number, game statistics, friends list and friend requests. This lets you get your progress back on another phone or after reinstalling the game. The game does not keep your email address and cannot see your Google password, contacts or anything else in your Google account.</p>
+<h2>Deleting your account</h2>
+<p>You can delete your account at any time: in the game, open Profile and tap &quot;Delete account&quot; (tap it twice to confirm), or go to <a href="/delete-account">play.kerala28.in/delete-account</a>. Your account and everything saved in it are deleted from the server straight away. Game data on your own phone stays there until you clear the game&#39;s data or uninstall it. You can also sign out without deleting anything.</p>
 <h2>One seat per phone</h2>
 <p>So that one person cannot take two seats at the same table (and see their partner&#39;s cards), the game checks whether two players at a table are on the same phone. In the Android app it uses a scrambled code made from the phone&#39;s Android ID; in a web browser it uses a few details of the screen and graphics chip. Before anything leaves the phone, this code is scrambled again with the table code, so it is different at every table and cannot be used to follow you from one table to another. It is used only at the table you are playing at, for this check, is not saved by the server, and is not used for ads or analytics.</p>
 <h2>Information shared when you play online</h2>
@@ -266,13 +349,30 @@ const PRIVACY_HTML = () => `<!DOCTYPE html><html lang="en"><head><meta charset="
 <h2>Reports</h2>
 <p>If a player reports another player for bad chat messages, the report (the two player names, the table code and the reported player's last few messages) is kept on the server so it can be reviewed. Reports are deleted when the server restarts, usually within a few days.</p>
 <h2>What we do not collect</h2>
-<p>The game does not collect your real name, email address, phone number, contacts, location, or payment information, and it does not sell or share information with advertisers or other companies.</p>
+<p>Apart from the first name Google shares when you choose to sign in, the game does not collect your real name, email address, phone number, contacts, location, or payment information, and it does not sell or share information with advertisers or other companies.</p>
 <h2>Children</h2>
 <p>Kerala 28 is meant for players aged 13 and over. It is not directed at children under 13.</p>
 <h2>Changes</h2>
 <p>If this policy changes, the new version will be posted on this page with a new date.</p>
 <h2>Contact</h2>
 <p>${process.env.PRIVACY_CONTACT ? `For any privacy question or request, email <a href="mailto:${esc(process.env.PRIVACY_CONTACT)}">${esc(process.env.PRIVACY_CONTACT)}</a>.` : 'For any privacy question or request, use the developer email address on the game&#39;s Google Play page.'}</p>
+</body></html>`;
+
+// ---------- /delete-account: delete a Google sign-in account from the web (the link Google Play asks for) ----------
+const DELETE_HTML = () => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kerala 28 – Delete your account</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:640px;margin:0 auto;padding:24px;color:#222}h1{color:#7a1230}#out{font-weight:700;margin-top:16px}button{font:inherit;padding:10px 18px;border-radius:10px;border:0;background:#7a1230;color:#fff;cursor:pointer}</style></head><body>
+<h1>Delete your Kerala 28 account</h1>
+<p>If you signed in to Kerala 28 with Google, you can delete your account here. This deletes, straight away and for good: your Google account number, your first name, and the game data saved to your account (player name, picture, player number, game statistics and friends).</p>
+<p>You can also do this in the game: open <b>Profile</b> and tap <b>Delete account</b> twice.</p>
+${GOOGLE_IDS.length ? `<p>Sign in with the same Google account to confirm it is yours:</p><div id="g"></div><p id="out"></p>
+<script src="https://accounts.google.com/gsi/client" async onload="start()"></script>
+<script>let idt='';function start(){google.accounts.id.initialize({client_id:${JSON.stringify(GOOGLE_IDS[0])},callback:r=>{idt=r.credential;ask()}});google.accounts.id.renderButton(document.getElementById('g'),{theme:'filled_blue',size:'large',text:'continue_with'})}
+function ask(){const o=document.getElementById('out');o.innerHTML='Delete your Kerala 28 account? <button id="y">Delete my account</button>';document.getElementById('y').onclick=go}
+async function go(){const o=document.getElementById('out');o.textContent='Deleting…';try{
+ const r=await fetch('/api/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({google:idt})}).then(x=>x.json());if(!r.tok)throw 0;
+ const d=await fetch('/api/delete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({tok:r.tok})}).then(x=>x.json());if(!d.ok)throw 0;
+ o.textContent='Your account has been deleted.'}catch(e){o.textContent='Something went wrong. Please try again.'}}</script>` : '<p>Sign-in with Google is not turned on, so there are no accounts to delete.</p>'}
+<p>Questions: see the contact details in the <a href="/privacy">privacy policy</a>.</p>
 </body></html>`;
 
 // ---------- invite links: /t/CODE opens the game at that table, or the Play Store ----------
@@ -392,6 +492,10 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': url.pathname.endsWith('.jpg') ? 'image/jpeg' : 'image/png', 'cache-control': 'public, max-age=86400' });
     return res.end(IMG[url.pathname.slice(1)]);
   }
+  if (url.pathname === '/delete-account' || url.pathname === '/delete-account/') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+    return res.end(DELETE_HTML());
+  }
   if (url.pathname === '/privacy' || url.pathname === '/privacy/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600' });
     return res.end(PRIVACY_HTML());
@@ -400,6 +504,7 @@ const server = http.createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY', 'referrer-policy': 'no-referrer', 'x-robots-tag': 'noindex' });
     return res.end(ADMIN_HTML);
   }
+  if (url.pathname.startsWith('/api/')) { accountApi(req, res, url.pathname).catch(e => { try { apiOut(res, 500, { err: 'server error' }); } catch (_) {} }); return; }
   if (url.pathname === '/admin/data') {
     if (!ADMIN_KEY) { res.writeHead(503, { 'content-type': 'text/plain' }); return res.end('ADMIN_KEY is not set'); }
     if (!keyOk(req.headers['x-admin-key'])) { res.writeHead(401, { 'content-type': 'text/plain' }); return res.end('no'); }
