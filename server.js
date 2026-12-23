@@ -170,7 +170,7 @@ function readJson(req, max) {
 const apiOut = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store', 'access-control-allow-origin': '*' }); res.end(JSON.stringify(obj)); };
 async function accountApi(req, res, path) {
   if (req.method === 'OPTIONS') { res.writeHead(204, { 'access-control-allow-origin': '*', 'access-control-allow-methods': 'POST, GET', 'access-control-allow-headers': 'content-type', 'access-control-max-age': '86400' }); return res.end(); }
-  if (path === '/api/config') return apiOut(res, 200, { google: GOOGLE_IDS[0] || '', kept: !!ACC_FILE });
+  if (path === '/api/config') return apiOut(res, 200, { google: GOOGLE_IDS[0] || '', kept: !!ACC_FILE, fest: process.env.FESTIVAL_DATES || '' });
   if (req.method !== 'POST') return apiOut(res, 405, { err: 'post' });
   let q; try { q = await readJson(req, ACC_MAX + 4000); } catch (_) { return apiOut(res, 400, { err: 'bad request' }); }
   if (path === '/api/login') {
