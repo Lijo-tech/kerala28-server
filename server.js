@@ -332,7 +332,7 @@ load();setInterval(()=>{if(key)load()},5000);
 const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 const PRIVACY_HTML = () => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Kerala 28 – Privacy policy</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:760px;margin:0 auto;padding:24px;color:#222}h1{color:#7a1230}h2{margin-top:28px;font-size:19px}</style></head><body>
-<h1>Kerala 28 – Privacy policy</h1><p>Last updated: 22 December 2026</p>
+<h1>Kerala 28 – Privacy policy</h1><p>Last updated: 23 December 2026</p>
 <p>Kerala 28 is a card game. This policy explains what information the game uses and why. You can play without an account. Signing in with Google is optional. The game does not show ads or use analytics or tracking tools.</p>
 <h2>Information kept only on your phone</h2>
 <p>Your player name, your chosen picture (or a photo you pick from your phone), your settings, your game statistics (games played and won) and your last few chat messages are saved on your phone only. A player number identifies your phone, so that you get your seat back if your connection drops during a game and your friends can find you. Uninstalling the game, or clearing its data, deletes all of this (in the Android app the player number is made from the scrambled phone code below, so it comes back the same after a reinstall).</p>
@@ -340,12 +340,14 @@ const PRIVACY_HTML = () => `<!DOCTYPE html><html lang="en"><head><meta charset="
 <p>If you choose &quot;Continue with Google&quot;, Google tells the game server your Google account number and your first name. The server keeps your Google account number (to recognise you next time), your first name, and the game data you save to your account: your player name, picture or photo, player number, game statistics, friends list and friend requests. This lets you get your progress back on another phone or after reinstalling the game. The game does not keep your email address and cannot see your Google password, contacts or anything else in your Google account.</p>
 <h2>Deleting your account</h2>
 <p>You can delete your account at any time: in the game, open Profile and tap &quot;Delete account&quot; (tap it twice to confirm), or go to <a href="/delete-account">play.kerala28.in/delete-account</a>. Your account and everything saved in it are deleted from the server straight away. Game data on your own phone stays there until you clear the game&#39;s data or uninstall it. You can also sign out without deleting anything.</p>
+<h2>Playing on Facebook</h2>
+<p>Kerala 28 can also be played on Facebook and in Messenger (Facebook Instant Games). There, Facebook gives the game your public first name, which is used as your player name at the table, and the language of your Facebook app, which chooses whether the game opens in Malayalam or English. If you open the game from a Messenger chat, Facebook gives the game a number for that chat, used only to put the people from that chat at the same table. When you invite friends or share a result, Facebook shows you what will be sent and you choose who gets it. The game does not receive your friends list, your profile picture, your email address or anything you post on Facebook. To remove the game and its saved data from your Facebook account, go to Facebook Settings &gt; Apps and websites (or Instant Games) and remove Kerala 28. See also <a href="/delete-data">play.kerala28.in/delete-data</a>.</p>
 <h2>One seat per phone</h2>
 <p>So that one person cannot take two seats at the same table (and see their partner&#39;s cards), the game checks whether two players at a table are on the same phone. In the Android app it uses a scrambled code made from the phone&#39;s Android ID; in a web browser it uses a few details of the screen and graphics chip. Before anything leaves the phone, this code is scrambled again with the table code, so it is different at every table and cannot be used to follow you from one table to another. It is used only at the table you are playing at, for this check, is not saved by the server, and is not used for ads or analytics.</p>
 <h2>Information shared when you play online</h2>
 <p>When you join an online table, the game sends your player name, picture or photo, level and game statistics, your moves, and your chat messages to the other players at that table, through the Kerala 28 game server. The server passes this information on while the game is being played. It does not save your moves or chat messages.</p>
 <p>So the game can be run well (how many people play, at what times, and to deal with reports), the server keeps a short play history: your player name, your player number, the table code, when you joined and left the table, how many deals you played, and whether you used the app or a web browser. Only the game&#39;s operator can see it. It is deleted after 30 days.</p>
-<p>The server is hosted by Render (render.com). Like any internet service, it receives your phone's IP address in order to connect. That address is used only to run the connection and is not stored by the game.</p>
+<p>The server is hosted by DigitalOcean (digitalocean.com), in its data centre in Bangalore, India. Like any internet service, it receives your phone's IP address in order to connect. That address is used only to run the connection and is not stored by the game.</p>
 <h2>Reports</h2>
 <p>If a player reports another player for bad chat messages, the report (the two player names, the table code and the reported player's last few messages) is kept on the server so it can be reviewed. Reports are deleted when the server restarts, usually within a few days.</p>
 <h2>What we do not collect</h2>
@@ -355,7 +357,7 @@ const PRIVACY_HTML = () => `<!DOCTYPE html><html lang="en"><head><meta charset="
 <h2>Changes</h2>
 <p>If this policy changes, the new version will be posted on this page with a new date.</p>
 <h2>Contact</h2>
-<p>${process.env.PRIVACY_CONTACT ? `For any privacy question or request, email <a href="mailto:${esc(process.env.PRIVACY_CONTACT)}">${esc(process.env.PRIVACY_CONTACT)}</a>.` : 'For any privacy question or request, use the developer email address on the game&#39;s Google Play page.'}</p>
+<p>${process.env.PRIVACY_CONTACT ? `For any privacy question or request, email <a href="mailto:${esc(process.env.PRIVACY_CONTACT)}">${esc(process.env.PRIVACY_CONTACT)}</a>.` : 'For any privacy question or request, message the Kerala 28 Facebook page or use the developer email address on the game&#39;s Google Play page.'}</p>
 </body></html>`;
 
 // ---------- /delete-account: delete a Google sign-in account from the web (the link Google Play asks for) ----------
@@ -373,6 +375,21 @@ async function go(){const o=document.getElementById('out');o.textContent='Deleti
  const d=await fetch('/api/delete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({tok:r.tok})}).then(x=>x.json());if(!d.ok)throw 0;
  o.textContent='Your account has been deleted.'}catch(e){o.textContent='Something went wrong. Please try again.'}}</script>` : '<p>Sign-in with Google is not turned on, so there are no accounts to delete.</p>'}
 <p>Questions: see the contact details in the <a href="/privacy">privacy policy</a>.</p>
+</body></html>`;
+
+// ---------- /delete-data: how to have your data deleted (the data deletion instructions URL Facebook asks for) ----------
+const DELDATA_HTML = () => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Kerala 28 – Delete your data</title><style>body{font:16px/1.6 system-ui,sans-serif;max-width:680px;margin:0 auto;padding:24px;color:#222}h1{color:#7a1230}h2{margin-top:26px;font-size:19px}</style></head><body>
+<h1>Delete your Kerala 28 data</h1>
+<p>Kerala 28 keeps very little about you. This page explains what is kept and how to have it deleted.</p>
+<h2>If you play on Facebook or in Messenger</h2>
+<p>The game does not create an account for you. Your name, settings and game statistics are saved only on your own device. To remove them and the game's access to your Facebook account:</p>
+<ol><li>Open Facebook and go to <b>Settings &amp; privacy &gt; Settings</b>.</li><li>Open <b>Apps and websites</b> (or <b>Instant Games</b>).</li><li>Find <b>Kerala 28</b> and choose <b>Remove</b>.</li></ol>
+<h2>If you signed in with Google</h2>
+<p>Delete your account at <a href="/delete-account">play.kerala28.in/delete-account</a>, or in the game: open <b>Profile</b> and tap <b>Delete account</b> twice. It is deleted from the server straight away.</p>
+<h2>Play history and reports on the server</h2>
+<p>To run the game, the server keeps a short play history (player name, player number, table code and times) for up to 30 days, and reports about bad chat messages until the server restarts (usually within a few days). Both are deleted automatically. To have them deleted sooner, ${process.env.PRIVACY_CONTACT ? `email <a href="mailto:${esc(process.env.PRIVACY_CONTACT)}">${esc(process.env.PRIVACY_CONTACT)}</a>` : 'message the Kerala 28 Facebook page'} with your player name, and they will be deleted within 7 days.</p>
+<p>More details: <a href="/privacy">privacy policy</a>.</p>
 </body></html>`;
 
 // ---------- invite links: /t/CODE opens the game at that table, or the Play Store ----------
@@ -495,6 +512,10 @@ const server = http.createServer((req, res) => {
   if (url.pathname === '/delete-account' || url.pathname === '/delete-account/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
     return res.end(DELETE_HTML());
+  }
+  if (url.pathname === '/delete-data' || url.pathname === '/delete-data/') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600' });
+    return res.end(DELDATA_HTML());
   }
   if (url.pathname === '/privacy' || url.pathname === '/privacy/') {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=3600' });
